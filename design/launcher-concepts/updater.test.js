@@ -81,6 +81,16 @@ test('extractor rejects case collisions, symbolic links and packaged user data',
 test('extractor refuses corrupt hashes and unexpected expanded sizes',windows,()=>{
   for(const parameters of [{expectedHash:'0'.repeat(64)},{expectedSize:1}]){const result=extract(executableEntries,parameters);assert.notEqual(result.status,0);assert.equal(fs.existsSync(result.destination),false);}
 });
+test('a package under its own base may be redirected, the metadata never',windows,async()=>{
+  const artifactBaseUrl='https://packages.example.test/orla/releases/download/';
+  const root=temp(),bytes=zip(executableEntries),payload=manifest({artifact:{url:artifactBaseUrl+'v0.2.6/package.zip',size:bytes.length,sha256:hash(bytes),unpackedSize:executableEntries.reduce((n,e)=>n+Buffer.byteLength(e[1]),0)}});const seen=[];
+  const updater=createUpdater({...options,artifactBaseUrl,installDir:path.join(root,'win-unpacked'),manifestUrl:releaseBaseUrl+'stable.json',fetchImpl:async(url,opts)=>{seen.push([url,opts.redirect]);return new Response(url.endsWith('.json')?JSON.stringify(signed(payload)):bytes);}});
+  write(path.join(root,'win-unpacked','OrlaLauncher.exe'),'old');assert.equal((await updater.check()).state,'available');assert.equal((await updater.download()).state,'staged');
+  assert.deepEqual(seen,[[releaseBaseUrl+'stable.json','error'],[artifactBaseUrl+'v0.2.6/package.zip','follow']]);
+  assert.throws(()=>verifyManifest(signed(manifest({artifact:{...payload.artifact,url:releaseBaseUrl+'package.zip'}})),{...options,artifactBaseUrl}),{code:'untrusted_release_url'});
+  const plain=createUpdater({...options,artifactBaseUrl,installDir:path.join(temp(),'win-unpacked'),manifestUrl:releaseBaseUrl+'stable.json',fetchImpl:async url=>{if(url.endsWith('.json'))return new Response(JSON.stringify(signed(payload)));const r=new Response(bytes);Object.defineProperty(r,'url',{value:'http://packages.example.test/package.zip'});return r;}});
+  assert.equal((await plain.check()).state,'available');await assert.rejects(plain.download(),{code:'invalid_release_url'});
+});
 test('download checks artifact bytes and cannot arm while a game is active',windows,async()=>{
   const root=temp(),bytes=zip(executableEntries),payload=manifest({artifact:{url:releaseBaseUrl+'package.zip',size:bytes.length,sha256:hash(bytes),unpackedSize:executableEntries.reduce((n,e)=>n+Buffer.byteLength(e[1]),0)}});let active=true,armedCalls=0;
   const updater=createUpdater({...options,installDir:path.join(root,'win-unpacked'),manifestUrl:releaseBaseUrl+'stable.json',isBusy:async()=>active,fetchImpl:async url=>new Response(url.endsWith('.json')?JSON.stringify(signed(payload)):bytes),spawnImpl:(file,args,opts)=>{if(args.some(x=>x.endsWith('apply.ps1'))){armedCalls++;assert.equal(opts.windowsHide,true);const child=new EventEmitter();child.unref=()=>{};queueMicrotask(()=>child.emit('spawn'));return child;}return spawn(file,args,opts);}});

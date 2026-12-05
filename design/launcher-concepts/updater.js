@@ -32,7 +32,7 @@ function versionParts(value){if(typeof value!=='string'||!/^(0|[1-9]\d*)\.(0|[1-
 function compareVersions(a,b){const x=versionParts(a),y=versionParts(b);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]<y[i]?-1:1;return 0;}
 function trustedUrl(value,base){let u,b;try{u=new URL(value);b=new URL(base);}catch{fail('invalid_release_url');}if(u.protocol!=='https:'||b.protocol!=='https:'||u.username||u.password||b.username||b.password||u.hash||b.hash||b.search||u.port||b.port)fail('invalid_release_url');const prefix=b.pathname.replace(/\/$/,'')+'/';if(u.origin!==b.origin||!(u.pathname===prefix.slice(0,-1)||u.pathname.startsWith(prefix)))fail('untrusted_release_url');if(/%2f|%5c|%2e|%25/i.test(u.pathname))fail('ambiguous_release_url');return u.href;}
 function decodeBase64(text){if(typeof text!=='string'||!text||! /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text))fail('invalid_signature_encoding');return Buffer.from(text,'base64');}
-function verifyManifest(envelope,{publicKey,releaseBaseUrl,channel='stable',currentVersion,highestVersion=currentVersion,now=Date.now()}){
+function verifyManifest(envelope,{publicKey,artifactBaseUrl,releaseBaseUrl,channel='stable',currentVersion,highestVersion=currentVersion,now=Date.now()}){
   let key;try{key=crypto.createPublicKey(publicKey);}catch{fail('invalid_update_public_key');}
   if(key.asymmetricKeyType!=='ed25519')fail('invalid_update_public_key');
   const payload=decodeBase64(envelope?.payload),signature=decodeBase64(envelope?.signature);
@@ -46,7 +46,7 @@ function verifyManifest(envelope,{publicKey,releaseBaseUrl,channel='stable',curr
   if(!Number.isFinite(published)||!Number.isFinite(expires)||published>now+300000||expires<=now||expires<=published||expires-published>90*86400000)fail('expired_manifest');
   const a=m.artifact;
   if(!a||!Number.isSafeInteger(a.size)||a.size<22||a.size>MAX_ZIP||!Number.isSafeInteger(a.unpackedSize)||a.unpackedSize<1||a.unpackedSize>MAX_UNPACKED||!/^[a-f0-9]{64}$/.test(a.sha256))fail('invalid_artifact');
-  a.url=trustedUrl(a.url,releaseBaseUrl);
+  a.url=trustedUrl(a.url,artifactBaseUrl||releaseBaseUrl);
   return m;
 }
 function safeRelative(value){
@@ -183,32 +183,34 @@ try{
 }
 `;
 
-function createUpdater({currentVersion,installDir,userDataDir,manifestUrl,releaseBaseUrl,publicKey,channel='stable',isBusy=async()=>false,fetchImpl=fetch,spawnImpl=spawn}={}){
+function createUpdater({currentVersion,installDir,userDataDir,manifestUrl,releaseBaseUrl,artifactBaseUrl,publicKey,channel='stable',isBusy=async()=>false,fetchImpl=fetch,spawnImpl=spawn}={}){
   versionParts(currentVersion);
   const configured=!!(manifestUrl&&releaseBaseUrl&&publicKey);
+  // A package kept under its own base may be served through a redirect: the signed size and hash still decide.
+  const artifactBase=artifactBaseUrl||releaseBaseUrl,packageRedirect=artifactBase===releaseBaseUrl?'error':'follow';
   let manifest=null,envelope=null,stage=null,busy=false,armed=false;
   const state={configured,state:configured?'idle':'not_configured',currentVersion,availableVersion:null,downloadedBytes:0,totalBytes:0,error:null};
   const install=path.resolve(installDir||'.'),root=path.join(path.dirname(install),'.orla-updates');
-  if(configured){trustedUrl(manifestUrl,releaseBaseUrl);if(!path.isAbsolute(installDir)||path.parse(install).root===install||isInside(install,root))fail('unsafe_install_directory');assertPlainPath(install);if(userDataDir&&path.resolve(userDataDir)===install)fail('user_data_overlaps_install');}
+  if(configured){trustedUrl(manifestUrl,releaseBaseUrl);trustedUrl(artifactBase,artifactBase);if(!path.isAbsolute(installDir)||path.parse(install).root===install||isInside(install,root))fail('unsafe_install_directory');assertPlainPath(install);if(userDataDir&&path.resolve(userDataDir)===install)fail('user_data_overlaps_install');}
   const status=()=>({...state});
   async function task(fn){if(!configured)return status();if(busy||armed)fail('update_busy');busy=true;state.error=null;try{return await fn();}catch(error){state.state=error.code==='game_session_active'?'staged':'error';state.error=error.code||error.message||'update_failed';throw error;}finally{busy=false;}}
-  async function fetchChecked(url,maximum){const r=await fetchImpl(trustedUrl(url,releaseBaseUrl),{redirect:'error',signal:AbortSignal.timeout(120000)});if(!r.ok)fail('update_http_failed');const length=Number(r.headers.get('content-length'));if(Number.isFinite(length)&&length>maximum)fail('update_download_too_large');return r;}
+  async function fetchChecked(url,maximum,base=releaseBaseUrl,redirect='error'){const r=await fetchImpl(trustedUrl(url,base),{redirect,signal:AbortSignal.timeout(120000)});if(redirect==='follow'&&r.url){let landed;try{landed=new URL(r.url);}catch{fail('invalid_release_url');}if(landed.protocol!=='https:')fail('invalid_release_url');}if(!r.ok)fail('update_http_failed');const length=Number(r.headers.get('content-length'));if(Number.isFinite(length)&&length>maximum)fail('update_download_too_large');return r;}
   async function check(){return task(async()=>{
     if(state.state==='staged')return status();
     manifest=null;envelope=null;stage=null;state.availableVersion=null;state.totalBytes=0;state.downloadedBytes=0;
     state.state='checking';const response=await fetchChecked(manifestUrl,65536);let data=Buffer.alloc(0);for await(const chunk of response.body){data=Buffer.concat([data,Buffer.from(chunk)]);if(data.length>65536)fail('manifest_too_large');}
     let candidate;try{candidate=JSON.parse(data.toString('utf8'));}catch{fail('invalid_manifest');}
     let highestVersion=currentVersion;try{const saved=JSON.parse(await fsp.readFile(path.join(root,'highest-version.json'),'utf8'));if(compareVersions(saved.version,highestVersion)>0)highestVersion=saved.version;}catch{}
-    let verified;try{verified=verifyManifest(candidate,{publicKey,releaseBaseUrl,channel,currentVersion,highestVersion});}catch(error){if(error.code==='not_newer'){state.state='up_to_date';state.availableVersion=null;return status();}throw error;}
+    let verified;try{verified=verifyManifest(candidate,{publicKey,artifactBaseUrl:artifactBase,releaseBaseUrl,channel,currentVersion,highestVersion});}catch(error){if(error.code==='not_newer'){state.state='up_to_date';state.availableVersion=null;return status();}throw error;}
     assertPlainPath(root);await fsp.mkdir(root,{recursive:true});const highestPath=path.join(root,'highest-version.json');const highestTemp=highestPath+'.'+crypto.randomBytes(6).toString('hex');await fsp.writeFile(highestTemp,JSON.stringify({version:verified.version}),{flag:'wx'});await fsp.rename(highestTemp,highestPath);
     envelope=candidate;manifest=verified;stage=null;state.state='available';state.availableVersion=manifest.version;state.totalBytes=manifest.artifact.size;state.downloadedBytes=0;return status();
   });}
   async function download(){return task(async()=>{
     if(state.state==='staged')return status();
     if(process.platform!=='win32')fail('updates_require_windows');if(!manifest)fail('check_updates_first');
-    manifest=verifyManifest(envelope,{publicKey,releaseBaseUrl,channel,currentVersion});
+    manifest=verifyManifest(envelope,{publicKey,artifactBaseUrl:artifactBase,releaseBaseUrl,channel,currentVersion});
     assertPlainPath(root);await fsp.mkdir(root,{recursive:true});stage=await fsp.mkdtemp(path.join(root,'stage-'));const archive=path.join(stage,'package.zip');
-    state.state='downloading';const response=await fetchChecked(manifest.artifact.url,manifest.artifact.size);const hash=crypto.createHash('sha256');const handle=await fsp.open(archive,'wx');let written=0;
+    state.state='downloading';const response=await fetchChecked(manifest.artifact.url,manifest.artifact.size,artifactBase,packageRedirect);const hash=crypto.createHash('sha256');const handle=await fsp.open(archive,'wx');let written=0;
     try{for await(const bytes of response.body){const chunk=Buffer.from(bytes);written+=chunk.length;if(written>manifest.artifact.size)fail('artifact_size_mismatch');hash.update(chunk);await handle.writeFile(chunk);state.downloadedBytes=written;}await handle.sync();}finally{await handle.close();}
     if(written!==manifest.artifact.size||hash.digest('hex')!==manifest.artifact.sha256)fail('artifact_hash_mismatch');
     state.state='verifying';const extractor=path.join(stage,'extract.ps1');await fsp.writeFile(extractor,EXTRACT_SCRIPT,{flag:'wx'});
@@ -218,7 +220,7 @@ function createUpdater({currentVersion,installDir,userDataDir,manifestUrl,releas
   });}
   async function armForExit({parentPid=process.pid}={}){return task(async()=>{
     if(process.platform!=='win32')fail('updates_require_windows');if(state.state!=='staged'||!stage||!manifest)fail('update_not_staged');if(await isBusy())fail('game_session_active');if(!Number.isSafeInteger(parentPid)||parentPid<1)fail('invalid_parent_pid');
-    verifyManifest(envelope,{publicKey,releaseBaseUrl,channel,currentVersion});assertPlainPath(install);assertPlainPath(stage);
+    verifyManifest(envelope,{publicKey,artifactBaseUrl:artifactBase,releaseBaseUrl,channel,currentVersion});assertPlainPath(install);assertPlainPath(stage);
     if(userDataDir&&isInside(install,path.resolve(userDataDir))&&!isInside(path.join(install,'Orla-data'),path.resolve(userDataDir))&&path.resolve(userDataDir)!==path.join(install,'Orla-data'))fail('unsupported_user_data_location');
     const files=JSON.parse(await fsp.readFile(path.join(stage,'files.json'),'utf8'));
     for(const file of files){safeRelative(file.path);const target=path.join(stage,'payload',file.path);assertPlainPath(target);if((await fsp.stat(target)).size!==file.size||await hashFile(target)!==file.sha256)fail('stage_hash_mismatch');}

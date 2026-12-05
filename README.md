@@ -4,7 +4,7 @@
 
 O Orla reúne um motor de compatibilidade Direct3D 12 e o launcher Aurora para testar GTA VI no Windows.
 
-[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.1](#novidades) · [Compilar](#compilar)
+[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.2](#novidades) · [Compilar](#compilar)
 
 ## Jogar pela Steam
 
@@ -22,7 +22,7 @@ Você precisa do pacote do Aurora para Windows e de uma cópia local do jogo. O 
 | **F4** | Mostra ou oculta a faixa de atalhos |
 | **F9** | Salva uma captura do quadro em tamanho cheio, com o HUD, em `screenshots` na pasta do Orla |
 
-O launcher permite remapear as quatro teclas. Cada sessão grava logs locais. A vinculação ao Fluxer e o envio de resumos de desempenho são opcionais.
+O launcher permite remapear as quatro teclas. Cada sessão grava logs locais. A vinculação ao Fluxer e o envio do relatório de cada partida são opcionais.
 
 ## Primeira abertura
 
@@ -35,6 +35,12 @@ Na primeira vez, o Orla só consegue preparar os pipelines que deduz dos arquivo
 Cada lugar novo do mapa pode pedir pipelines que ainda não foram vistos. Eles entram na preparação da abertura seguinte.
 
 ## Novidades
+
+**0.3.2** · 4 de dezembro de 2026
+
+- **Relatório completo.** Com a sua permissão, o Aurora envia depois de cada partida o desempenho, o modelo da placa de vídeo e do processador, a memória, a versão do Windows e os ajustes usados. Quem já enviava resumos precisa aceitar de novo.
+- **Atualização automática.** A partir desta versão o Aurora procura versões novas ao abrir, baixa o pacote assinado e o instala quando você confirma, sem mexer nos seus ajustes nem no cache.
+- **Cargo de verificado.** Vincular o launcher à conta do Fluxer dá o cargo de verificado no servidor do Orla; desvincular o remove.
 
 **0.3.1** · 4 de dezembro de 2026
 

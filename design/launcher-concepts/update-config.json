@@ -1,6 +1,7 @@
 {
   "channel": "stable",
-  "manifestUrl": "",
-  "releaseBaseUrl": "",
-  "publicKey": ""
+  "manifestUrl": "https://raw.githubusercontent.com/patife99/Orla/main/update/stable.json",
+  "releaseBaseUrl": "https://raw.githubusercontent.com/patife99/Orla/main/update/",
+  "artifactBaseUrl": "https://github.com/patife99/Orla/releases/download/",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAlIEqhBy6p5mV4/usk8tWKxoLuUzCLAKfFcNWI9FaeYU=\n-----END PUBLIC KEY-----\n"
 }

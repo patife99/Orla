@@ -4,7 +4,7 @@
 
 Orla combines a Direct3D 12 compatibility layer with the Aurora launcher for testing GTA VI on Windows.
 
-[Play through Steam](#play-through-steam) · [Version 0.3.1](#release-notes) · [Build](#build)
+[Play through Steam](#play-through-steam) · [Version 0.3.2](#release-notes) · [Build](#build)
 
 ## Play through Steam
 
@@ -22,7 +22,7 @@ You need the Aurora package for Windows and your own local copy of the game. The
 | **F4** | Show or hide the shortcut bar |
 | **F9** | Saves a full-size picture of the frame, with the HUD, to `screenshots` in the Orla folder |
 
-You can remap all four keys in the launcher. Orla saves logs locally for each session. Linking a Fluxer account and sharing performance summaries are both optional.
+You can remap all four keys in the launcher. Orla saves logs locally for each session. Linking a Fluxer account and sending the report of each session are both optional.
 
 ## First start
 
@@ -35,6 +35,12 @@ The first time, Orla can only prepare the pipelines it can work out from the gam
 Each new place on the map may ask for pipelines not seen yet. They join the preparation of the next start.
 
 ## Release notes
+
+**0.3.2** · December 4, 2026
+
+- **Full report.** With your permission, Aurora sends after each game session the performance, the graphics card and processor models, the memory, the Windows version and the settings used. Anyone who was already sending summaries has to agree again.
+- **Automatic updates.** From this version on Aurora looks for new versions when it opens, downloads the signed package and installs it when you confirm, leaving your settings and cache alone.
+- **Verified role.** Linking the launcher to a Fluxer account grants the verified role on the Orla server; unlinking removes it.
 
 **0.3.1** · December 4, 2026
 

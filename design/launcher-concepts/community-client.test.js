@@ -11,3 +11,20 @@ test('linking does not opt in, stores only encrypted credential and sends summar
   client.consent(true);await client.auto(run);assert.equal(calls.length,2);assert.equal(calls[1].url,SERVICE+'/telemetry');assert.equal(calls[1].options.redirect,'error');assert.equal(calls[1].options.headers.Authorization,'Bearer '+secret);validateTelemetry(JSON.parse(calls[1].options.body));await client.auto(run);assert.equal(calls.length,2);await client.revoke();assert.equal(client.status().linked,false);assert.equal(client.status().optIn,false);
 });
 test('secure storage and redirect-safe errors fail closed',async t=>{const {home}=fixture(t);const client=createCommunity({home,vault:null});await assert.rejects(client.pair('A'.repeat(20)),/community_secure_storage/);const failing=createCommunity({home,vault,fetchImpl:async()=>{throw Error('network with sensitive data');}});await assert.rejects(failing.pair('A'.repeat(20)),error=>error.message==='community_unavailable');});
+
+test('the full report names the machine and the settings, and nothing that identifies the person',()=>{
+  const {machine,asked}=require('./community-client');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'orla-machine-')),runs=path.join(dir,'runs'),session=path.join(runs,'1-2');
+  fs.mkdirSync(session,{recursive:true});
+  fs.writeFileSync(path.join(session,'runtime.log'),'22:20:29.256 INFO  [gpu] host D3D12 adapter adapter="AMD Radeon RX 9070" vendor=0x1002 device=0x7550 vram_mb=16191\n');
+  const system={cpus:()=>Array(16).fill({model:'AMD Ryzen 7 5800X3D 8-Core Processor   '}),totalmem:()=>64*2**30,release:()=>'10.0.26300',platform:()=>'win32'};
+  assert.deepEqual(machine({directory:session},runs,system),{gpuModel:'AMD Radeon RX 9070',vramGb:16,cpuModel:'AMD Ryzen 7 5800X3D 8-Core Processor',cpuThreads:16,ramGb:64,os:'Windows 11 build 26300'});
+  // A name with anything but letters, digits and a few signs is left out rather than sent.
+  const odd={...system,cpus:()=>[{model:'C:/Users/someone'}]};
+  assert.equal(machine({directory:session},runs,odd).cpuModel,undefined);
+  assert.equal(machine({directory:session},runs,{...system,cpus:()=>[{model:'Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz'}]}).cpuModel,'Intel(R) Core(TM) i7-9700K CPU');
+  assert.deepEqual(asked({output:'3840x2160',upscaler:'FSR 4',quality:'Quality',profile:'Portwatch',framegen:false,raytracing:false,memory_max:true,game:'P:/games/x.exe',details:'Em Leonida'}),
+    {output:'3840x2160',upscaler:'FSR 4',quality:'Quality',profile:'Portwatch',frameGeneration:false,rayTracing:false,memoryMax:true});
+  assert.deepEqual(asked({output:'../x',upscaler:'a\nb'}),{});
+  fs.rmSync(dir,{recursive:true,force:true});
+});
