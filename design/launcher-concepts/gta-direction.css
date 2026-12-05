@@ -1,0 +1,89 @@
+/* GTA VI art direction, requested by the owner. Remote official marketing art.
+   Original Orla layouts and controls; not an official Rockstar launcher. */
+.gta-art{width:100%;height:100%;object-fit:cover;display:block}
+.art-credit{position:absolute;bottom:13px;left:27px;z-index:5;color:#f6d9ce;font-size:6px;letter-spacing:1px;text-shadow:0 1px 4px #0009}
+.study-caption a{text-decoration:underline;text-underline-offset:3px}
+.a-controls{display:flex;align-items:center;gap:13px}
+.a-controls .motion-control{margin:0;color:#f7def1;border-color:#ffffff42;width:30px;height:30px}
+.aurora{min-height:max(820px,calc(100svh - 54px))}
+.studio .ring-mark{border-color:#ed94b8}
+.concept-nav button[aria-pressed=true]{background:#f4c5d7;color:#3d2549}
+
+/* Maré / Sunset Boulevard: bold condensed titles and a full-height cover. */
+.mare{--accent:#663951;--switch-ink:#fff3e8;background:#f7e9df;color:#492f47}
+.m-header{border-bottom-color:#602f491e}
+.brand-period{color:#e375a5}
+.app-nav button{color:#9f7e8c}
+.app-nav button.selected{color:#492f47}
+.app-nav button.selected:after{background:#d978a2}
+.presence-pill{border-color:#633c512e}
+.presence-led,.m-copy .dot{background:#a35c86}
+.m-hero{grid-template-columns:.86fr 1.14fr;gap:3%;align-items:stretch;padding-top:33px}
+.m-copy{display:flex;flex-direction:column;justify-content:center;position:relative;z-index:2}
+.m-copy .eyebrow{color:#a27688;letter-spacing:1.4px;font-size:9px}
+.m-copy h1{font-family:'Anton','Impact',sans-serif;font-size:clamp(66px,6.5vw,103px);line-height:1.06;letter-spacing:-1px;margin:27px 0 14px;font-weight:400}
+.m-copy h1 em{font-style:normal;font-weight:400;display:inline-block;color:#dc7a9f;background:linear-gradient(180deg,#bc6a99,#e99a9a);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.hero-star{font-family:'Instrument Serif',serif;top:-9px;left:auto;right:23px;font-size:39px;color:#c76b8c;opacity:.7}
+.hero-description{color:#937683;font-size:12px;margin:17px 0 7px}
+.m-play{background:#61374e;color:#fff2e5;border-radius:3px;letter-spacing:.2px}
+.hero-actions .circle-button{border-color:#68435b3c}
+.m-copy .micro{color:#9d7788;font-size:7px;gap:7px}
+.m-art{height:475px;border-radius:6px;box-shadow:0 18px 36px #713e5717;position:relative}
+.mare-gta-art{object-position:58% center}
+.poster-tint{position:absolute;inset:0;background:linear-gradient(0deg,#312135aa,transparent 48%);pointer-events:none}
+.art-coordinate{top:22px;left:23px;right:auto;text-align:left;background:#402d416b;color:#fff2e1;padding:8px 11px;border:1px solid #f7e2ce3b;border-radius:2px;backdrop-filter:blur(8px);font-size:7px;letter-spacing:1.4px}
+.art-caption{bottom:35px;left:26px;right:26px;color:#fff2db}
+.art-caption>span:first-child{font:400 39px/.97 'Anton','Impact',sans-serif;letter-spacing:-.4px}
+.art-number{font:400 70px/.9 'Anton','Impact',sans-serif;letter-spacing:-5px;color:#f9c3b8;opacity:.9}
+.section-heading h2{font-family:'Anton','Impact',sans-serif;font-size:28px;text-transform:uppercase;letter-spacing:0;line-height:1.3}
+.section-heading .eyebrow{color:#aa8190}.m-profiles .profile{border-color:#80536a30;border-radius:3px}
+.m-profiles .profile.selected{background:#edd8d6;border-color:#bc8c9d}
+.profile small{color:#9e7d8c}.profile-radio{border-color:#b38c9d}.profile.selected .profile-radio{border-color:#824b6b;background:#f7e9df}
+.m-footer{color:#a17e8e}.m-footer button span{color:#74405c}
+
+/* Pulso / Neon After Dark: performance workstation with Vice City night tones. */
+.pulso{--accent:#f1a6d1;--switch-ink:#3c203d;background:#17121e;color:#f6e9ef}
+.p-rail{background:#1b1523;border-color:#ffffff0b}.p-rail button{color:#95809e}.p-rail .rail-active{background:#3e2845;color:#f5b4d9}.p-rail button:hover{background:#3b2b43;color:#ffe0f2}.rail-active:before{background:#f5a7d5}.p-rail .presence-led{background:#f5b4d9}
+.p-wordmark span,.p-title .eyebrow{color:#aa89ae}.p-title h1 span{color:#9b7a9f}.status-chip{color:#bc99bd}.status-chip i{background:#e9a5ce}.square-button{color:#c3a6cb}
+.p-grid article{background:#251c2e;border-color:#d4a5e116}.p-outline{color:#c4aacb;border-color:#cda0db2b}.p-launch{background:#412b4d!important;min-height:326px}
+.p-gta-art{position:absolute;inset:0;object-position:59% center;opacity:.92}
+.p-launch:before{z-index:1;background:linear-gradient(0deg,#27132df5,transparent 75%),linear-gradient(180deg,#2d1a3e82,transparent 40%)}
+.p-launch-top,.p-launch-bottom,.p-game{z-index:2}
+.tag{color:#e3c7ec;text-shadow:0 1px 5px #271b3c}.tag.accent{color:#f8bde3}
+.p-game{margin-top:auto;margin-bottom:10px;margin-left:0;text-align:left;padding:85px 0 0}
+.p-game>span{font-size:7px;letter-spacing:2px;color:#fff0f0}
+.p-game strong{font:400 70px/.9 'Anton','Impact',sans-serif;color:#ffd6ec;letter-spacing:-4px;padding:0;margin:4px 0}
+.p-game-line{display:none}.p-game small{color:#f6cee8;letter-spacing:2px;font-size:6px}
+.p-launch-bottom .eyebrow{color:#c6a4c5}.p-play{background:#f0b4d7;color:#492343}
+.card-title{color:#dfc8e0}.card-title svg{color:#b18db6}.dim{color:#8b7296}
+.resolution-orbit svg{stroke:#44304e}.resolution-orbit .orbit-accent{stroke:#eda6ce}.resolution-orbit>span>span{color:#d3a9d6}.resolution-orbit small{color:#ae88b5}
+.render-copy>span{color:#edb7d8}.render-copy small{color:#ac8ab6}.p-quick-options label{color:#a78daf}.p-quick-options select{background:#37283e;color:#ecd3ed}
+.p-card-link{color:#c5a0c7}.cache-visual i{background:#58365d}.cache-visual i:nth-child(3n){background:#e3a0ce}.cache-visual i:nth-child(5n){background:#ae75b7}.cache-visual i:nth-child(n+24){background:#3c2946}
+.p-cache p{color:#ad91b6}.p-profile-list button{color:#bea0c4}.p-profile-list button span{color:#95749c}.p-profile-list button i{color:#b18ab6}.p-profile-list button.selected{background:#492d4b;color:#f3c8e8;border-color:#e4b3e32e}
+.p-log-lines p{color:#b596bc}.p-log-lines p>span{color:#816389}.p-log-lines b{color:#a37dae}.record-dot{background:#e6aed5}.record-note{color:#a180a9}
+.p-social{background:linear-gradient(145deg,#35243f,#291e32)!important}.p-social>div>svg{color:#e9b7e1}.p-social p{color:#b69bc2}.presence-text{color:#9a7fa6}.p-footer{color:#92769c}.p-footer button{color:#c3a1cc}.p-footer .dot{background:#e4afd7}
+
+/* Aurora / The Dark Side of the Sun: official artwork owns the canvas. */
+.aurora{--accent:#f7c5d4;--switch-ink:#402d48;background:#2c1940;min-height:820px}
+.a-scenery{background:#5a3b70}
+.a-gta-art{position:absolute;inset:0;object-position:68% center}
+.a-grain{background:linear-gradient(90deg,#1b1836e3 0%,#221c3a9c 30%,#251c3a12 58%,transparent 75%),linear-gradient(0deg,#1c1537e8 0%,#291b4220 33%,transparent 70%,#211a3b7d 100%);opacity:1}
+.a-header{border-color:#f8ceef29}.a-header nav{color:#f0d9ed}.a-header nav button.selected:after{background:#f1b4d6}.a-header .brand>span{color:#fff2f5}.a-discord{background:#492b5740}
+.a-main{padding-top:62px;padding-bottom:58px;max-width:650px}
+.a-main h1{font-family:'Anton','Impact',sans-serif;font-size:clamp(78px,7.1vw,114px);line-height:1.03;letter-spacing:-.6px;text-shadow:0 2px 25px #20103021;margin-top:26px;color:#fff3e5}
+.a-main h1 em{font-style:normal;background:linear-gradient(#ffcff0,#f9b9aa);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.a-eyebrow{color:#f5c3df}.a-eyebrow>span{background:#f5c3df}.a-main p{color:#e5c8df;max-width:350px;font-size:12px;line-height:1.9}.a-explore{color:#f4d7ec;border-bottom-color:#e4b7d15c}
+.a-side{top:200px}.a-side>span{color:#f7def1;text-shadow:0 1px 7px #281035}.a-side>button{background:#301b4b66;backdrop-filter:blur(12px)}
+.a-dock{background:linear-gradient(110deg,#6048646b,#3d2d584d);border-color:#f2c6e853;box-shadow:0 20px 45px #190c3536}
+.a-game-thumb{background:linear-gradient(145deg,#c18dbf,#f3bdb2);color:#532b5c;font-family:'Anton','Impact',sans-serif;font-weight:400}.a-game-title>span{color:#cdb9d8}.a-game-title small{color:#c9b6d4}
+.a-play{background:#f4c6d3;color:#512d4c}.a-profile{color:#bfa8d1}.a-profile b{color:#f7e3ed}.a-footer{color:#c4a8d5}
+
+dialog[data-theme=mare]{--accent:#784865;--switch-ink:#fff0e7;background:#f7e9df;color:#492f47;border-color:#c6a8ba}
+dialog[data-theme=pulso]{--accent:#f1a6d1;--switch-ink:#3c203d;background:#251c2e;color:#f0dcee;border-color:#5e426b}
+dialog[data-theme=aurora]{--accent:#f7c5d4;--switch-ink:#402d48;background:#35243ff5;color:#f8e5ef;border-color:#8a688f}
+.dialog-header h2{font-family:'Anton','Impact',sans-serif;font-size:30px;font-weight:400;letter-spacing:0}
+
+@media(min-width:1600px){.m-art{height:530px}.a-main{padding-bottom:74px;padding-top:75px}}
+@media(max-width:1150px){.m-copy h1{font-size:72px}.m-art{height:447px}.hero-star{right:12px;top:-15px;font-size:31px}.m-copy .eyebrow{font-size:7px}.m-copy .micro{font-size:6px}.a-main h1{font-size:88px}.a-main{max-width:510px}.a-main p{font-size:11px}.a-gta-art{object-position:61% center}.p-game{padding-top:85px}}
+@media(max-width:820px){.m-hero{grid-template-columns:.96fr 1.04fr;gap:22px}.m-copy h1{font-size:61px}.m-art{height:417px}.mare-gta-art{object-position:57% center}.art-caption>span:first-child{font-size:31px}.art-number{font-size:57px}.hero-star{right:3px;font-size:25px}.m-copy .micro{line-height:1.6}.a-main h1{font-size:82px}.a-main{max-width:480px;padding-bottom:62px}.a-gta-art{object-position:61% center}.a-grain{background:linear-gradient(90deg,#1b1836e8,#221c3a96 45%,#251c3a22 80%),linear-gradient(0deg,#1c1537eb,transparent 65%)}.a-side>span{display:none}.a-side{top:185px}.p-game{padding-top:85px}}
+@media(max-width:580px){.m-hero{grid-template-columns:1fr;gap:25px;padding-top:30px}.m-copy h1{font-size:clamp(68px,19vw,98px);margin:23px 0 8px}.m-copy .eyebrow{font-size:7px}.hero-star{right:10px;top:0;font-size:36px}.hero-description{font-size:11px}.m-copy .micro{font-size:7px}.m-art{height:365px;border-radius:4px;margin-bottom:0}.mare-gta-art{object-position:59% center}.art-caption>span:first-child{font-size:32px}.art-number{font-size:65px}.art-credit{font-size:5px;left:24px}.art-coordinate{font-size:6px;left:20px;top:18px}.section-heading h2{font-size:24px}.m-play{font-size:11px}.a-main{padding-top:65px;padding-bottom:62px}.a-main h1{font-size:clamp(65px,17vw,88px);line-height:1.06;margin-top:23px}.a-main p{max-width:245px;font-size:10px}.a-gta-art{object-position:65% center}.a-grain{background:linear-gradient(90deg,#1b1836d9,#221c3a75 62%,#251c3a10),linear-gradient(0deg,#1c1537f0,transparent 80%)}.aurora{min-height:790px}.a-side{top:224px}.a-dock{margin-top:18px}.a-footer a{font-size:5px;letter-spacing:1px}.a-game-thumb{font-size:35px}.dialog-header h2{font-size:25px}.p-game{padding-top:90px}.p-launch{min-height:335px}}

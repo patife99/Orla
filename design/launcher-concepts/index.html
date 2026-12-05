@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Orla — Aurora</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="gta-direction.css"><link rel="stylesheet" href="launcher.css"><link rel="stylesheet" href="components.css">
+  <script defer src="node_modules/gsap/dist/gsap.min.js"></script>
+  <script defer src="i18n.js"></script><script defer src="components.js"></script><script defer src="community-ui.js"></script><script defer src="updater-ui.js"></script><script defer src="app.js"></script><script defer src="gamepad.js"></script>
+</head>
+<body>
+<div class="desktop-titlebar" hidden><img src="/apps/orla/assets/orla-mark.png" alt=""><span>Orla</span><small data-launcher-version>Orla</small></div>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><symbol id="i-arrow" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-sliders-horizontal"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M10 5H3" />
+  <path d="M12 19H3" />
+  <path d="M14 3v4" />
+  <path d="M16 17v4" />
+  <path d="M21 12h-9" />
+  <path d="M21 19h-5" />
+  <path d="M21 5h-7" />
+  <path d="M8 10v4" />
+  <path d="M8 12H3" />
+</symbol>
+<symbol id="i-play" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-play"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+</symbol>
+<symbol id="i-grid" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-panels-top-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M3 9h18" />
+  <path d="M9 21V9" />
+</symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-zap"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z" />
+</symbol>
+<symbol id="i-chip" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-cpu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M12 20v2" />
+  <path d="M12 2v2" />
+  <path d="M17 20v2" />
+  <path d="M17 2v2" />
+  <path d="M2 12h2" />
+  <path d="M2 17h2" />
+  <path d="M2 7h2" />
+  <path d="M20 12h2" />
+  <path d="M20 17h2" />
+  <path d="M20 7h2" />
+  <path d="M7 20v2" />
+  <path d="M7 2v2" />
+  <rect x="4" y="4" width="16" height="16" rx="2" />
+  <rect x="8" y="8" width="8" height="8" rx="1" />
+</symbol>
+<symbol id="i-log" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-logs"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3 5h1" />
+  <path d="M3 12h1" />
+  <path d="M3 19h1" />
+  <path d="M8 5h1" />
+  <path d="M8 12h1" />
+  <path d="M8 19h1" />
+  <path d="M13 5h8" />
+  <path d="M13 12h8" />
+  <path d="M13 19h8" />
+</symbol>
+<symbol id="i-check" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</symbol>
+<symbol id="i-close" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</symbol>
+<symbol id="i-pause" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-pause"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect x="14" y="3" width="5" height="18" rx="1" />
+  <rect x="5" y="3" width="5" height="18" rx="1" />
+</symbol>
+<symbol id="i-globe" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</symbol>
+<symbol id="i-folder" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-folder-open"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+</symbol>
+<symbol id="i-discord" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></g></symbol><symbol id="i-chevron" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</symbol><symbol id="i-controller" viewBox="0 0 24 24">
+<svg
+  class="lucide lucide-gamepad-2"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <line x1="6" x2="10" y1="11" y2="11" />
+  <line x1="8" x2="8" y1="9" y2="13" />
+  <line x1="15" x2="15.01" y1="12" y2="12" />
+  <line x1="18" x2="18.01" y1="10" y2="10" />
+  <path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258q-.01-.075-.017-.151A4 4 0 0 0 17.32 5" />
+</symbol><symbol id="i-steam" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M11.979 0C5.678 0 .511 4.86.022 11.037l6.432 2.658c.545-.371 1.203-.59 1.912-.59.063 0 .125.004.188.006l2.861-4.142V8.91c0-2.495 2.028-4.524 4.524-4.524 2.494 0 4.524 2.031 4.524 4.527s-2.03 4.525-4.524 4.525h-.105l-4.076 2.911c0 .052.004.105.004.159 0 1.875-1.515 3.396-3.39 3.396-1.635 0-3.016-1.173-3.331-2.727L.436 15.27C1.862 20.307 6.486 24 11.979 24c6.627 0 11.999-5.373 11.999-12S18.605 0 11.979 0zM7.54 18.21l-1.473-.61c.262.543.714.999 1.314 1.25 1.297.539 2.793-.076 3.332-1.375.263-.63.264-1.319.005-1.949s-.75-1.121-1.377-1.383c-.624-.26-1.29-.249-1.878-.03l1.523.63c.956.4 1.409 1.5 1.009 2.455-.397.957-1.497 1.41-2.454 1.012H7.54zm11.415-9.303c0-1.662-1.353-3.015-3.015-3.015-1.665 0-3.015 1.353-3.015 3.015 0 1.665 1.35 3.015 3.015 3.015 1.663 0 3.015-1.35 3.015-3.015zm-5.273-.005c0-1.252 1.013-2.266 2.265-2.266 1.249 0 2.266 1.014 2.266 2.266 0 1.251-1.017 2.265-2.266 2.265-1.253 0-2.265-1.014-2.265-2.265z"/></g></symbol></defs></svg>
+<main>
+<section class="concept aurora" id="aurora" aria-label="Orla Aurora">
+ <div class="a-scenery"><img class="gta-art a-gta-art" src="https://www.rockstargames.com/VI/_next/static/media/Jason_Lucia_Rooftop_landscape.0c6p5do~-8~7..jpg?akim=1&amp;imwidth=1920" alt="Jason and Lucia — Rockstar Games"><div class="a-grain"></div></div>
+ <header class="a-header"><div class="brand"><img src="../../apps/orla/assets/orla-mark.png" alt="Orla"><span>Orla</span></div>
+ <nav class="aurora-tabs" role="tablist" aria-label="Orla"><button id="tab-home" role="tab" aria-controls="view-home" aria-selected="true" data-tab="home" data-i18n="home"></button><button id="tab-library" role="tab" aria-controls="view-library" aria-selected="false" data-tab="library" data-i18n="library" tabindex="-1"></button><button id="tab-space" role="tab" aria-controls="view-space" aria-selected="false" data-tab="space" data-i18n="space" tabindex="-1"></button></nav>
+ <div class="a-controls"><div class="language-picker" id="language-control"></div><button class="motion-control" aria-pressed="false" data-i18n-aria="pause"><svg aria-hidden="true"><use href="#i-pause"/></svg></button><button class="a-discord" data-panel="presence" data-i18n-aria="presence"><svg><use href="#i-discord"/></svg><span class="presence-led"></span></button></div></header>
+ <section id="view-home" class="app-view" role="tabpanel" aria-labelledby="tab-home">
+  <div class="a-main enter"><div class="a-eyebrow"><span></span><span data-i18n="heroKicker"></span></div><h1><span data-i18n="heroLine1"></span><br><span data-i18n="heroLine2"></span> <em data-i18n="heroAccent"></em></h1><p><span data-i18n="heroBody"></span><br><span data-i18n="heroBody2"></span></p><button class="a-explore" data-panel="overlay"><span data-i18n="overlayLink"></span><svg><use href="#i-arrow"/></svg></button></div>
+  <aside class="a-side enter"><span data-i18n="yourPace"></span><button data-tab="space" data-i18n-aria="graphics"><svg><use href="#i-sliders"/></svg></button><button data-panel="shaders" data-i18n-aria="prepare"><svg><use href="#i-chip"/></svg></button><button data-panel="logs" data-i18n-aria="storage"><svg><use href="#i-log"/></svg></button></aside>
+  <div class="a-dock enter"><div class="a-game-thumb game-logo"><img src="/assets/gta-vi-logo.png" alt="Grand Theft Auto VI"></div><div class="a-game-title"><span data-i18n="ready"></span><h2>Grand Theft Auto VI</h2><small><span data-i18n="profile"></span> <b data-profile-name></b> <span>•</span> <span data-i18n="logsAuto"></span></small></div><button class="a-profile" data-tab="space"><svg><use href="#i-sliders"/></svg><span><span data-i18n="adjust"></span><br><b data-i18n="experience"></b></span></button><button class="a-play" data-launch disabled><span data-i18n="play"></span><svg><use href="#i-play"/></svg></button></div>
+ </section>
+ <section id="view-library" class="app-view workspace-view" role="tabpanel" aria-labelledby="tab-library" hidden></section>
+ <section id="view-space" class="app-view workspace-view" role="tabpanel" aria-labelledby="tab-space" hidden></section>
+ <div id="run-tray" class="run-tray" hidden aria-live="polite"></div>
+ <footer class="a-footer"><span class="connection-state"><i></i><span id="connection-label" data-i18n="connecting"></span></span><a href="https://www.rockstargames.com/VI/media/artwork-wallpapers" target="_blank" rel="noopener noreferrer" data-i18n="credits"></a><span data-launcher-version>Orla</span></footer>
+</section></main>
+<footer class="study-caption"><span data-i18n="unofficial"></span><span data-i18n="localOnly"></span></footer>
+<dialog id="panel" aria-labelledby="panel-title"><div class="dialog-header"><div><span class="eyebrow" id="panel-kicker">ORLA / AURORA</span><h2 id="panel-title"></h2></div><button class="dialog-close circle-button" data-i18n-aria="close"><svg><use href="#i-close"/></svg></button></div><div id="panel-content"></div><footer class="dialog-footer"><span id="save-status" aria-live="polite"></span><button class="dialog-done"><span data-i18n="done"></span><svg><use href="#i-check"/></svg></button></footer></dialog>
+<div class="toast" role="status" aria-live="polite"></div><noscript>JavaScript required / JavaScript necessário.</noscript>
+</body></html>

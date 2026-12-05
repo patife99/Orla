@@ -1,0 +1,33 @@
+# Copy to `orla.toml` (git-ignored) and point it at YOUR files.
+# Every path must be OUTSIDE the repository; the tools refuse otherwise.
+# Environment variables (shown below) take precedence over this file.
+# ORLA_CONFIG selects a different config file.
+
+[paths]
+# Your own dump of the title.     env: ORLA_GAME_DIR
+game_dir = 'D:\Orla-data\game'
+
+# AMD's PC FidelityFX upscaler for -Fsr3 / -Fsr4K: the folder holding
+# amd_fidelityfx_upscaler_dx12.dll from the FidelityFX SDK's
+# Kits\FidelityFX\signedbin (2.4.0 holds FSR 3.1 and 4).   env: ORLA_FIDELITYFX_DIR
+# For -FrameGen it also holds amd_fidelityfx_framegeneration_dx12.dll from there.
+# fidelityfx_dir = 'D:\Orla-data\fidelityfx-2.4.0'
+
+# NVIDIA Streamline SDK DLLs for -Dlss / -DlssFrameGen on GeForce RTX GPUs:
+# the folder holding sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll
+# (and sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll, nvngx_dlssg.dll for Frame Gen).
+# env: ORLA_STREAMLINE_DIR
+# streamline_dir = 'D:\Orla-data\streamline'
+
+# ORLA_HOME selects the profile. The Windows CLI default is %LOCALAPPDATA%\Orla-next.
+# Each run writes its runtime.log and telemetry to <profile>\runs\<time>-<pid>\.
+# Derived data defaults to <profile>\cache.   env: ORLA_CACHE_DIR
+# cache_dir = 'D:\Orla-data\cache'
+
+# What titles save (persistent local storage), kept apart from the cache.
+# Default: <profile>\data.   env: ORLA_DATA_DIR
+# data_dir = 'D:\Orla-data\data'
+
+# Other Xbox Series titles used to test platform-level code.
+# env: ORLA_TEST_TITLES (separated by ';')
+test_titles = []

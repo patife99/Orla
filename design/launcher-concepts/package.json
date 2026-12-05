@@ -1,0 +1,73 @@
+{
+  "name": "orla-aurora",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Orla Aurora desktop launcher",
+  "scripts": {
+    "start": "node server.js",
+    "desktop": "electron .",
+    "check": "node --check app.js && node --check engine.js && node --check desktop.js",
+    "build": "electron-builder --win --dir",
+    "test": "node --test bridge.test.js steam.test.js community-client.test.js community-link.test.js community-ui.test.js updater.test.js update-lifecycle.test.js updater-ui.test.js"
+  },
+  "dependencies": {
+    "gsap": "3.15.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "lucide-static": "1.87.0",
+    "simple-icons": "16.39.0"
+  },
+  "productName": "Orla",
+  "main": "desktop.js",
+  "author": "Orla",
+  "build": {
+    "appId": "studio.orla.aurora",
+    "productName": "Orla",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop.js",
+      "preload.js",
+      "server.js",
+      "community-client.js",
+      "community-link.js",
+      "community-ui.js",
+      "updater.js",
+      "update-lifecycle.js",
+      "updater-ui.js",
+      "update-config.json",
+      "engine.js",
+      "app.js",
+      "i18n.js",
+      "index.html",
+      "*.css",
+      "assets/**",
+      "package.json",
+      "node_modules/gsap/**",
+      "components.js",
+      "steam.js",
+      "gamepad.js",
+      "ui-build.js"
+    ],
+    "extraResources": [
+      {
+        "from": "../../target/diag/Orla.exe",
+        "to": "native/Orla.exe"
+      },
+      {
+        "from": "../../LICENSE",
+        "to": "licenses/Orla-GPL.txt"
+      }
+    ],
+    "win": {
+      "executableName": "OrlaLauncher",
+      "icon": "build/orla-mark.ico",
+      "signAndEditExecutable": true
+    },
+    "asar": true
+  }
+}

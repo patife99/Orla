@@ -1,0 +1,3 @@
+'use strict';
+const {contextBridge,ipcRenderer}=require('electron');
+contextBridge.exposeInMainWorld('orlaDesktop',Object.freeze({chooseGame:()=>ipcRenderer.invoke('orla:choose-game'),steamStatus:()=>ipcRenderer.invoke('orla:steam','status'),steamRegister:()=>ipcRenderer.invoke('orla:steam','register'),steamLaunch:()=>ipcRenderer.invoke('orla:steam','launch'),steamBigPicture:()=>ipcRenderer.invoke('orla:steam','bigPicture'),updateStatus:()=>ipcRenderer.invoke('orla:update','status'),updateCheck:()=>ipcRenderer.invoke('orla:update','check'),updateInstall:()=>ipcRenderer.invoke('orla:update','install'),communityLinkStart:()=>ipcRenderer.invoke('orla:community-link','start'),communityLinkReopen:()=>ipcRenderer.invoke('orla:community-link','reopen')}));
