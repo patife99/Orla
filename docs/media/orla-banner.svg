@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1600" height="440" viewBox="0 0 1600 440" role="img" aria-labelledby="title desc">
+  <title id="title">Orla</title>
+  <desc id="desc">A marca do Orla ao lado de uma ilustração de uma ponte costeira ao pôr do sol.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".86" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#241c33"/><stop offset=".4" stop-color="#53344f"/>
+      <stop offset=".68" stop-color="#ba6071"/><stop offset=".90" stop-color="#f9977e"/>
+      <stop offset="1" stop-color="#ffc58c"/>
+    </linearGradient>
+    <linearGradient id="water" x1=".77" y1="0" x2=".4" y2="1">
+      <stop stop-color="#a96b7d"/><stop offset=".35" stop-color="#6a647e"/>
+      <stop offset="1" stop-color="#284558"/>
+    </linearGradient>
+    <linearGradient id="ink"><stop stop-color="#231d30"/><stop offset=".33" stop-color="#271e34"/>
+      <stop offset=".62" stop-color="#38253d" stop-opacity=".90"/>
+      <stop offset="1" stop-color="#47304a" stop-opacity="0"/></linearGradient>
+    <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffe8b0"/><stop offset="1" stop-color="#ffc18e"/></linearGradient>
+    <path id="frond" d="M0 0Q17 -31 52 -27Q40 -25 37 -21L42 -22 30 -16 33 -19 23 -13 25 -16 16 -9 18 -12Z"/>
+    <g id="palm" fill="#28273a">
+      <path d="M-8 152Q4 74 -1 0L2 -2Q11 66 3 155Z"/>
+      <use xlink:href="#frond" transform="rotate(-16)"/>
+      <use xlink:href="#frond" transform="rotate(12) scale(1.12 1)"/>
+      <use xlink:href="#frond" transform="rotate(43) scale(1.16 1)"/>
+      <use xlink:href="#frond" transform="rotate(76) scale(.84 1)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(-12)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(22) scale(1.05 1)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(54) scale(.94 1)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(82) scale(.74 1)"/>
+    </g>
+    <pattern id="windows" width="10" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 2h5" stroke="#f8be9a" stroke-width="1.4" opacity=".63"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="440" fill="url(#sky)"/>
+  <circle cx="1212" cy="227" r="78" fill="url(#sun)"/>
+  <g fill="#fcc0a6" opacity=".43">
+    <path d="M694 89l135 -5 105 3 59 3-130 2zM1003 93l82 -2 44 2-48 2z"/>
+    <path d="M1360 116l114 -6 50 2 76 -3v6l-102 2z"/>
+  </g>
+  <path d="M664 276q63 -18 125 -11l60 -6 40 3 39 -7 57 8 76 -9 51 7 56 -3 35 1 50 -7 63 5 87 -11 98 4 48 -6 111 10v30H664z" fill="#a06072"/>
+  <g fill="#7a4f65">
+    <path d="M730 273v-15h9v-18h17v31h8v-35h21v29h9v-14h23v19h18v-24h25v22h10v-36h5v-8h24v44h10v-13h21v8h38v-11h21v16h22v-24h17v22h26v-9h51v13h40v12H730z"/>
+    <path d="M1428 259v-19h20v13h14v-27h25v25h17v-43h5v-5h21v47h21v-31h23v30h26v26h-172z"/>
+  </g>
+  <g fill="#574459">
+    <path d="M863 277v-33h18v-35h22v5h13v56h12v-23h15v-12h12v32h9v-11h19v23z"/>
+    <path d="M976 275v-55h35v-7h12v59h11v-24h16v25h9v-13h19v18z"/>
+    <path d="M885 219h15v46h-15zm95 7h25v44h-25z" fill="url(#windows)"/>
+  </g>
+  <path d="M0 273q402 -4 687 1t489 -1q206 -4 424 -16v183H0z" fill="url(#water)"/>
+  <g fill="#ffc39f" opacity=".74">
+    <path d="M1121 279l94 -3 77 1-89 3zM1163 285l51 -2 46 1-41 2zM1102 290l73 -2 99 1-64 2zM1177 296l77 -1 46 1-76 2z"/>
+    <path d="M1114 304l58 -2 91 1-99 3zM1199 311l67 -2 51 2-95 2zM1087 317l74 -1 45 1-83 2zM1143 324l74 -2 61 1-106 3z"/>
+  </g>
+  <g fill="none" stroke="#dbb1a3" opacity=".45">
+    <path d="M682 290h107m17 -1h33m24 14h83m-20 -17h61m53 11h31m247 -7h84m66 -15h72m-239 25h59"/>
+    <path d="M744 343h108m20 -2h49m-151 26h159m57 -37h59m333 -23h70m-402 44h127"/>
+  </g>
+  <!-- The causeway widens toward the viewer across three layers of the bay. -->
+  <path d="M763 277q331 -2 837 -95v39q-507 67 -837 58z" fill="#5c4d64"/>
+  <path d="M763 277q331 -2 837 -95" fill="none" stroke="#e8a794" stroke-width="2.4"/>
+  <g fill="#514459">
+    <path d="M963 274l5 1 -1 14h-4zm58 -3h6l-1 19h-5zm77 -8h8l-1 26h-6z"/>
+    <path d="M1190 253h10l-1 36 -6 2zm108 -14l12 -1 2 48 -9 2zm127 -19l17 -2 4 62 -13 4zm139 -26l19 -1 5 76 -13 4z"/>
+  </g>
+  <path d="M559 448q527 -155 1041 -115v107z" fill="#3f394d"/>
+  <path d="M548 450q539 -162 1052 -119" fill="none" stroke="#ca8c93" stroke-width="3"/>
+  <path d="M813 445q347 -111 787 -100" fill="none" stroke="#e0ae9d" stroke-width="3" stroke-dasharray="69 39 29 22" opacity=".78"/>
+  <path d="M1115 443q204 -59 485 -75v72z" fill="#252637"/>
+  <g>
+    <use xlink:href="#palm" transform="translate(1483 153) rotate(-4) scale(1.36)"/>
+    <use xlink:href="#palm" transform="translate(1558 193) rotate(8) scale(1.02)"/>
+    <use xlink:href="#palm" transform="translate(1361 218) rotate(7) scale(.77)"/>
+    <use xlink:href="#palm" transform="translate(1314 246) rotate(-8) scale(.52)"/>
+  </g>
+  <g fill="none" stroke="#4b384b" stroke-width="2.5" stroke-linecap="round">
+    <path d="M1034 129q6 -2 10 3 4 -7 12 -8m29 16q4 -2 7 1 3 -4 7 -5"/>
+  </g>
+  <rect width="900" height="440" fill="url(#ink)"/>
+  <image x="65" y="128" width="180" height="180" xlink:href="../../apps/orla/assets/orla-mark.png"/>
+  <text x="270" y="295" font-family="Instrument Serif, Georgia, serif" font-style="italic" font-size="228" fill="#fff3e2">Orla</text>
+</svg>

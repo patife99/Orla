@@ -152,19 +152,18 @@ impl Startup {
     }
 }
 
-fn legend_labels(p: &Painter) -> [(Arc<Galley>, Arc<Galley>); 4] {
+/// The keys the legend names: the four that can be changed, and the picture key.
+const LEGEND_KEYS: usize = 5;
+
+fn legend_labels(p: &Painter) -> [(Arc<Galley>, Arc<Galley>); LEGEND_KEYS] {
     [
-        (Action::Menu, "Menu"),
-        (Action::Mouse, "Mouse"),
-        (Action::Hud, "FPS"),
-        (Action::Help, tr("Ocultar", "Hide")),
+        (binding(Action::Menu).label, "Menu"),
+        (binding(Action::Mouse).label, "Mouse"),
+        (binding(Action::Hud).label, "FPS"),
+        ("F9".into(), tr("Captura", "Picture")),
+        (binding(Action::Help).label, tr("Ocultar", "Hide")),
     ]
-    .map(|(action, label)| {
-        (
-            line(p, binding(action).label, 12.0, ROSE),
-            line(p, label, 12.0, CREAM),
-        )
-    })
+    .map(|(key, label)| (line(p, key, 12.0, ROSE), line(p, label, 12.0, CREAM)))
 }
 
 const KEY_GAP: f32 = 12.0;
@@ -178,8 +177,8 @@ fn row_width(row: &[(Arc<Galley>, Arc<Galley>)]) -> f32 {
     row.iter().map(pair_width).sum::<f32>() + KEY_GAP * row.len().saturating_sub(1) as f32 + 18.0
 }
 
-fn columns(keys: &[(Arc<Galley>, Arc<Galley>); 4], screen: Rect) -> usize {
-    [4, 2, 1]
+fn columns(keys: &[(Arc<Galley>, Arc<Galley>); LEGEND_KEYS], screen: Rect) -> usize {
+    [5, 3, 2, 1]
         .into_iter()
         .find(|&n| {
             keys.chunks(n)
@@ -228,7 +227,7 @@ pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
     let screen = ctx.content_rect();
     let legend = if super::help_shown() {
         let cols = columns(&legend_labels(&p), screen);
-        LEGEND_ROW * (4 / cols) as f32 + 8.0
+        LEGEND_ROW * LEGEND_KEYS.div_ceil(cols) as f32 + 8.0
     } else {
         0.0
     };
@@ -282,7 +281,7 @@ pub(crate) fn shortcut_help(ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let keys = legend_labels(&p);
     let cols = columns(&keys, screen);
-    let y = screen.bottom() - EDGE - LEGEND_ROW * (4 / cols) as f32;
+    let y = screen.bottom() - EDGE - LEGEND_ROW * LEGEND_KEYS.div_ceil(cols) as f32;
     for (i, row) in keys.chunks(cols).enumerate() {
         let mid = pos2(screen.center().x, y + (i as f32 + 0.5) * LEGEND_ROW);
         let r = centered(mid, row_width(row), LEGEND_ROW - 2.0);

@@ -4,7 +4,7 @@
 
 O Orla reúne um motor de compatibilidade Direct3D 12 e o launcher Aurora para testar GTA VI no Windows.
 
-[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.0](#novidades) · [Compilar](#compilar)
+[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.1](#novidades) · [Compilar](#compilar)
 
 ## Jogar pela Steam
 
@@ -35,6 +35,10 @@ Na primeira vez, o Orla só consegue preparar os pipelines que deduz dos arquivo
 Cada lugar novo do mapa pode pedir pipelines que ainda não foram vistos. Eles entram na preparação da abertura seguinte.
 
 ## Novidades
+
+**0.3.1** · 4 de dezembro de 2026
+
+- A faixa de atalhos mostra a tecla de captura (F9).
 
 **0.3.0** · 4 de dezembro de 2026
 

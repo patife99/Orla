@@ -4,7 +4,7 @@
 
 Orla combines a Direct3D 12 compatibility layer with the Aurora launcher for testing GTA VI on Windows.
 
-[Play through Steam](#play-through-steam) · [Version 0.3.0](#release-notes) · [Build](#build)
+[Play through Steam](#play-through-steam) · [Version 0.3.1](#release-notes) · [Build](#build)
 
 ## Play through Steam
 
@@ -35,6 +35,10 @@ The first time, Orla can only prepare the pipelines it can work out from the gam
 Each new place on the map may ask for pipelines not seen yet. They join the preparation of the next start.
 
 ## Release notes
+
+**0.3.1** · December 4, 2026
+
+- The shortcut legend shows the picture key (F9).
 
 **0.3.0** · December 4, 2026
 
@@ -119,4 +123,4 @@ To package Aurora, run `npm run build` from `design/launcher-concepts` after bui
 
 ## License
 
-The Orla engine is based on VIctory. Licensed under [GPL-3.0-or-later](LICENSE).
+The Orla engine is based on [VIctory](https://github.com/Marvisak/VIctory) and was modified for this project. Licensed under [GPL-3.0-or-later](LICENSE).
