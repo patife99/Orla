@@ -31,8 +31,6 @@ pub mod profiles;
 /// change its quality levels (`orla_loader::settings_hook`).
 #[cfg(windows)]
 pub use title_settings::update_hook as title_settings_update_hook;
-#[cfg(windows)]
-pub use orla_gpu::dedicated_vram_mb;
 
 /// Installs the live Vignette and Depth of Field PostFX hooks on the title
 /// image and wires them to the overlay's live switches (`ORLA_VIGNETTE`,
@@ -91,6 +89,9 @@ pub use orla_gpu::port_descriptors;
 /// Surgical recompilation memory classification & periodic telemetry bridge.
 #[cfg(windows)]
 pub use orla_gpu::recomp_mem;
+/// The title's view slots given back to its pool: watched (ORLA_VIEW_SLOT_WATCH).
+#[cfg(windows)]
+pub use orla_gpu::slotfree;
 
 use orla_loader::{ImportResolver, Provenance, Resolution};
 use orla_pe::ImportSymbol;

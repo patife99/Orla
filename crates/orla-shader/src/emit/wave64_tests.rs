@@ -224,7 +224,27 @@ fn a_sum_of_halves_over_the_wave_is_the_consoles_tree_bit_for_bit() {
 /// both tests become -1 or 0 and SCC of `timeout | ~waiting` ends it.
 #[test]
 fn some_lane_of_a_mask_is_a_number_the_whole_wave_agrees_on() {
-    let native = native(&[
+    let native = mask_as_number_program();
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let shader = on_64_lanes(&native, &p);
+    check_mask_as_number(&shader);
+}
+
+/// With the relaxed switch on, a host of 64-lane waves keeps the 64-lane waves of a program
+/// that crosses halves: two waves of 32 standing in for one are for a host that cannot run 64.
+#[test]
+fn a_program_crossing_halves_keeps_64_lane_waves_on_a_64_lane_host_when_relaxed() {
+    let native = mask_as_number_program();
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let was = super::TEST_WAVE32_RELAX.replace(Some(true));
+    let shader = on_64_lanes(&native, &p);
+    super::TEST_WAVE32_RELAX.set(was);
+    check_mask_as_number(&shader);
+}
+
+/// The program of the mask as a number: it crosses halves (`v_mbcnt`) and has no LDS.
+fn mask_as_number_program() -> NativeProgram {
+    native(&[
         0xD765_0001,
         0x0001_00C1, // v_mbcnt_lo_u32_b32 v1, -1, 0
         0xD766_0001,
@@ -239,12 +259,14 @@ fn some_lane_of_a_mask_is_a_number_the_whole_wave_agrees_on() {
         0x7E04_0206, // v_mov_b32 v2, s6
         0xE070_0000,
         0x8002_0200, // buffer_store_dword v2, off, s[8:11], 0
-    ]);
-    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
-    let shader = on_64_lanes(&native, &p);
+    ])
+}
+
+/// Runs the program of the mask as a number, when there is a GPU to run it on.
+fn check_mask_as_number(shader: &HostShader) {
     // (lane s0 waits, if there is one; s1 rounds)
     for (wait, rounds, done) in [(0, 0, 0), (37, 4, 0), (63, 4, 0), (64, 0, 1), (37, 5, 1), (64, 9, 1)] {
-        let Some(out) = dispatched(&shader, &[wait, rounds]) else {
+        let Some(out) = dispatched(shader, &[wait, rounds]) else {
             return;
         };
         assert_eq!(out, done, "lane {wait} after {rounds} rounds");

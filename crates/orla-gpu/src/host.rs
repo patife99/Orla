@@ -167,16 +167,35 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
 /// How long between sweeps made behind flights, in milliseconds. Each one
 /// first waits for everything in the air, which costs that frame tens of
 /// milliseconds, so they come far apart while memory has room
-/// (`ORLA_SWEEP_EVERY_MS`, 15,000) and every 1.5 s, as before, while the
-/// card or the PC is short of it: the sweep is what lets idle copies go.
+/// (`ORLA_SWEEP_EVERY_MS`, 15,000): every 1.5 s while the card or the PC is
+/// short of memory or a release of the commit valve is due, every 5 s while
+/// the valve is engaged between releases (idle copies still go within a few
+/// seconds under the floor), otherwise every 15 s.
 fn sweep_behind_ms() -> u64 {
-    const SHORT_MS: u64 = 1500;
     static EVERY: OnceLock<u64> = OnceLock::new();
     let every = *EVERY.get_or_init(|| {
         std::env::var("ORLA_SWEEP_EVERY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(15_000)
     });
-    if every <= SHORT_MS || crate::vram::short() || crate::commit::pressed() || crate::residency::pressured() {
+    behind_ms(
+        every,
+        crate::vram::short() || crate::residency::pressured(),
+        crate::commit::release_wanted(),
+        crate::commit::pressed(),
+    )
+}
+
+/// [`sweep_behind_ms`] from what it looks at: `every` (`ORLA_SWEEP_EVERY_MS`);
+/// whether the card or the PC is `short` of memory; whether the commit valve
+/// `wants` a release (`crate::commit::release_wanted`); whether it is
+/// `engaged` between releases.
+fn behind_ms(every: u64, short: bool, wanted: bool, engaged: bool) -> u64 {
+    const SHORT_MS: u64 = 1500;
+    const ENGAGED_MS: u64 = 5000;
+    if every <= SHORT_MS || short || wanted {
         return every.min(SHORT_MS);
+    }
+    if engaged {
+        return every.min(ENGAGED_MS);
     }
     every
 }
@@ -225,29 +244,36 @@ pub(crate) fn available_ram() -> Option<u64> {
 
 /// How long host copies of textures the title fills must have been idle to
 /// be let go, in milliseconds, and how many bytes of them go at most (the
-/// longest idle first): none but those of ten minutes while what is in use
-/// of the card (`used`: without what our own blocks have free, with what is
-/// kept free for others) is under 88 % of its budget, else enough to come
-/// down to 85 %. `ORLA_TEXTURE_KEEP=0`: [`vram_idle_ms`]' older rule,
-/// all that are idle; `=1`: that rule with its two longer times.
+/// longest idle first), by the two lines the video memory policy runs by
+/// (`target` and `room`, in percent of the budget, see
+/// `crate::vram::target_percent` and `room_percent`): none but those of ten
+/// minutes while what is in use of the card (`used`: without what our own
+/// blocks have free, with what is kept free for others) is under the target;
+/// between the lines those idle for 5 s, enough to come down to 5 under the
+/// target; past the room line those idle for 3 s, down to 1 under it.
+/// `ORLA_TEXTURE_KEEP=0`: [`vram_idle_ms`]' older rule, all that are idle;
+/// `=1`: that rule with its two longer times.
 ///
-/// (By those times everything idle for 2.5 s went from 75 % of the budget
-/// on: 61,000 of them in the first 300 s of session play-1125-0203, at 78 to
-/// 80 %, of which 13,000 were made and uploaded again.)
-pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
-    const KEPT_MS: u64 = 60_000;
+/// (By fixed bands of 85 and 93 everything idle for 5 s went from 85 % of
+/// the budget on even with the lines at 94 and 97 of `ORLA_MEMORY_MAX`, down
+/// to 80 %: a lower floor than the default. Before that everything idle for
+/// 2.5 s went from 75 % of the budget on: 61,000 of them in the first 300 s
+/// of session play-1125-0203, at 78 to 80 %, of which 13,000 were made and
+/// uploaded again.)
+pub(crate) fn vram_keep(budget: u64, used: u64, target: u64, room: u64) -> (u64, u64) {
+    const KEPT_MS: u64 = 600_000;
     const IDLE_MS: u64 = 5_000;
     const SHORT_MS: u64 = 3_000;
     if budget == 0 {
         return (IDLE_MS, u64::MAX);
     }
     let share = |percent: u64| budget / 100 * percent;
-    if used < share(85) {
+    if used < share(target) {
         (KEPT_MS, u64::MAX)
-    } else if used < share(93) {
-        (IDLE_MS, used - share(80))
+    } else if used < share(room) {
+        (IDLE_MS, used - share(target.saturating_sub(5)))
     } else {
-        (SHORT_MS, used - share(84))
+        (SHORT_MS, used - share(target.saturating_sub(1)))
     }
 }
 
@@ -552,7 +578,7 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
 
 fn ram_idle_for(avail_phys: Option<u64>, keep: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const KEPT_MS: u64 = 20_000;
+    const KEPT_MS: u64 = 300_000;
     if keep && avail_phys.is_some_and(|avail| avail >= 12 * GIB) {
         return KEPT_MS;
     }
@@ -683,7 +709,8 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// names any more (copies of windows of title memory, staging buffers,
 /// host copies of textures the title fills).
 /// `ORLA_SWEEP=0` keeps everything, as before.
-fn sweep() {
+/// `stage`: the submission's stages; each part of the sweep is one ([`slow::Part`]).
+fn sweep(stage: &mut slow::Stages) {
     // The in-place probe and census, if asked for (`ORLA_INPLACE_PROBE`).
     crate::inplace::tick();
     static ON: OnceLock<bool> = OnceLock::new();
@@ -705,26 +732,36 @@ fn sweep() {
     }
     #[cfg(feature = "diagnostics")]
     crate::book::check();
+    stage.part(slow::Part::Residency);
     crate::residency::refresh();
     if crate::residency::pressured() {
         trim_spare_chunks();
         crate::shadow::trim_mapped_card_pool();
     }
     // Under the commit floor (`crate::commit`): the spare things this module
-    // keeps go too. (The windows, staging buffers and host textures go by
-    // their sweeps below, with shorter idle times; the empty blocks by
-    // `crate::pool::room`.)
-    crate::commit::sample();
-    crate::commit::valve(|| {
-        trim_spare_chunks();
-        trim_batch_buffers();
-        crate::list::trim_idle();
-        crate::shadow::trim_snapshot_pool();
+    // keeps go too, at the valve's pace (`crate::commit::release_due`). (The
+    // windows, staging buffers and host textures go by their sweeps below,
+    // with shorter idle times; the empty blocks by `crate::pool::room`.)
+    stage.part(slow::Part::CommitValve);
+    crate::commit::sample(now);
+    crate::commit::valve(now, |due| {
+        // Spares no frame makes again: at every release.
         crate::shadow::trim_mapped_card_pool();
-        crate::card_pool::trim(0);
-        crate::bigalloc::trim();
-        preludes::trim(FINISHED.load(Ordering::Acquire));
+        if store_trimmed_at_release(crate::commit::paced()) {
+            crate::texstore::trim();
+        }
+        // What the next frame makes again (a hundred host lists a frame,
+        // their scratch, batch and snapshot buffers, preludes): when the
+        // valve engages, and under half the floor.
+        if due == crate::commit::Due::All {
+            trim_spare_chunks();
+            trim_batch_buffers();
+            crate::list::trim_idle();
+            crate::shadow::trim_snapshot_pool();
+            preludes::trim(FINISHED.load(Ordering::Acquire));
+        }
     });
+    stage.part(slow::Part::VideoMemory);
     let memory = host().and_then(|h| {
         if crate::vram::on()
             && let Some(adapter) = &h.adapter
@@ -734,17 +771,20 @@ fn sweep() {
         }
         h.video_memory()
     });
+    stage.part(slow::Part::PoolRoom);
     crate::pool::room(memory);
-    let over_80 = memory.is_some_and(|[budget, used, ..]| budget > 0 && used > budget / 10 * 8);
-    if over_80 {
+    stage.part(slow::Part::CardUavPool);
+    if let Some([budget, used, ..]) = memory
+        && used > budget / 10 * 8
+    {
         crate::shadow::trim_card_uav_pool();
-        crate::shadow::trim_mapped_card_pool();
-        crate::card_pool::trim(0);
-    } else {
-        crate::card_pool::trim(1);
     }
+    stage.part(slow::Part::VramTick);
     crate::vram::tick(memory);
+    crate::commit::log_line(now);
+    stage.part(slow::Part::LibraryTrim);
     crate::pipeline::trim_library();
+    stage.part(slow::Part::HandOff);
     // On `orla-later` (`ORLA_SWEEP_ASIDE`, on; `0`: here): over the
     // policy's line every sweep went through every idle texture and its
     // pool block, a tenth of the submitting thread's time in a profile
@@ -887,8 +927,7 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
 pub(crate) fn bury_lag() -> u64 {
     static LAG: OnceLock<u64> = OnceLock::new();
     *LAG.get_or_init(|| {
-        let low_vram = matches!(dedicated_vram_mb(), 1..=12288);
-        let default = if crate::residency::limited_host_ram() || low_vram { 16 } else { 64 };
+        let default = if crate::residency::limited_host_ram() { 16 } else { 64 };
         std::env::var("ORLA_BURY_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
     })
 }
@@ -1066,7 +1105,8 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
 /// The card's clock, for the frame line of every run, in microseconds since
-/// the last one: how long the card had nothing of ours queued; how much of
+/// the start: it only grows, and the frame line ([`card_clock_line`]) and the
+/// panel each keep what they read last. How long the card had nothing of ours queued; how much of
 /// that while the thread that holds the submission lock was working (the
 /// card idle behind us: preparing and copying back are done with the card
 /// standing); and how long that thread stood waiting for the card.
@@ -1076,6 +1116,18 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// the newest signal and notes the moment the card reached it with nothing
 /// newer sent; the next send ends that idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// What [`card_clock_line`] read last of [`CARD_CLOCK_US`].
+static CARD_CLOCK_LINE_SEEN: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// What `totals` grew by since the last call with `seen`, which then holds
+/// them. A total that went back counts as no growth.
+fn grown_since<const N: usize>(totals: &[std::sync::atomic::AtomicU64; N], seen: &[std::sync::atomic::AtomicU64; N]) -> [u64; N] {
+    std::array::from_fn(|i| {
+        let now = totals[i].load(Ordering::Relaxed);
+        now.saturating_sub(seen[i].swap(now, Ordering::Relaxed))
+    })
+}
 
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
@@ -1153,7 +1205,7 @@ fn card_clock_watch(clock: &'static CardClock) {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time.
 fn card_clock_line(frames: f64, ms: f64) {
-    let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    let [idle, behind, stood] = grown_since(&CARD_CLOCK_US, &CARD_CLOCK_LINE_SEEN).map(|us| us as f64 / 1000.0 / frames);
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
@@ -1163,13 +1215,19 @@ fn card_clock_line(frames: f64, ms: f64) {
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes) and texture
-/// refreshes (microseconds, bytes hashed), since the last frame-rate line.
+/// refreshes (microseconds, bytes hashed), since the start. The byte counts
+/// only grow; the two times ([0] and [2]) can dip while a parallel pass takes
+/// the threads' summed time back off for its own, and a dip counts as no
+/// growth. The frame-rate line keeps what it read last ([`PREPARING_LINE_SEEN`]).
 pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 4] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+
+/// What the frame-rate line read last of [`PREPARING`].
+static PREPARING_LINE_SEEN: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Host buffers made since the start, as (count, bytes): in the upload heap
 /// (staging, list scratch), shared with the processor (host copies of title
@@ -1471,7 +1529,7 @@ fn create() -> windows::core::Result<Host> {
 static DEDICATED_VRAM_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Dedicated VRAM reported by the host D3D12 adapter, in MiB (0: unknown).
-pub fn dedicated_vram_mb() -> u64 {
+pub(crate) fn dedicated_vram_mb() -> u64 {
     DEDICATED_VRAM_MB.load(Ordering::Relaxed)
 }
 
@@ -1508,6 +1566,46 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// The frame line reads its share of a total without taking the
+    /// panel's away.
+    #[test]
+    fn the_frame_line_leaves_the_card_clock_for_the_panel() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let totals = [const { AtomicU64::new(0) }; 3];
+        let seen = [const { AtomicU64::new(0) }; 3];
+        totals[0].fetch_add(100, Relaxed);
+        let panel = totals[0].load(Relaxed);
+        totals[0].fetch_add(30, Relaxed);
+        totals[2].fetch_add(7, Relaxed);
+        assert_eq!(super::grown_since(&totals, &seen), [130, 0, 7]);
+        totals[0].fetch_add(20, Relaxed);
+        assert_eq!(totals[0].load(Relaxed) - panel, 50);
+        assert_eq!(super::grown_since(&totals, &seen), [20, 0, 0]);
+        assert_eq!(super::grown_since(&totals, &seen), [0, 0, 0]);
+    }
+
+    /// The same for the preparing totals: a frame line between two looks of
+    /// the panel does not change what the panel sees grow, and a total that
+    /// dipped is no growth (and does not wrap).
+    #[test]
+    fn the_frame_line_leaves_the_preparing_totals_for_the_panel() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let totals = [const { AtomicU64::new(0) }; 4];
+        let seen = [const { AtomicU64::new(0) }; 4];
+        totals[0].fetch_add(500, Relaxed);
+        totals[2].fetch_add(40, Relaxed);
+        let panel = [totals[0].load(Relaxed), totals[2].load(Relaxed)];
+        totals[0].fetch_add(60, Relaxed);
+        assert_eq!(super::grown_since(&totals, &seen), [560, 0, 40, 0]);
+        totals[2].fetch_add(5, Relaxed);
+        assert_eq!([totals[0].load(Relaxed) - panel[0], totals[2].load(Relaxed) - panel[1]], [60, 5]);
+        assert_eq!(super::grown_since(&totals, &seen), [0, 0, 5, 0]);
+        totals[0].fetch_sub(100, Relaxed);
+        assert_eq!(super::grown_since(&totals, &seen), [0, 0, 0, 0]);
+        totals[0].fetch_add(10, Relaxed);
+        assert_eq!(super::grown_since(&totals, &seen), [10, 0, 0, 0]);
+    }
+
     /// The console's PRESENT bit is the host's PRESENT (0); its other bits
     /// are the host's, and its compression hints are dropped.
     #[test]
@@ -1658,6 +1756,21 @@ unsafe impl Send for BatchBuf {}
 
 static SPARE_BATCH: Mutex<Vec<BatchBuf>> = Mutex::new(Vec::new());
 const SPARE_BATCH_MAX: usize = 64;
+const SPARE_BATCH_PRESSED: usize = 16;
+
+/// How many spare batch buffers are kept: [`SPARE_BATCH_MAX`] (1 MiB each
+/// with the wide batches), 16 under the commit floor. Under the low line
+/// they were 16 as well: the ledger counted 34,469 made two minutes into
+/// session 1796486098337 and 232,458 eight minutes later, and the low line
+/// kept 48 MiB less at most.
+fn batch_spares_kept(pressed: bool) -> usize {
+    if keep_freed() && !pressed { SPARE_BATCH_MAX } else { SPARE_BATCH_PRESSED }
+}
+
+/// Whether a release of the commit valve also lets go of the texture store's memory: only when the valve keeps a pace.
+fn store_trimmed_at_release(paced: bool) -> bool {
+    paced
+}
 
 fn take_batch_buffer(size: u64) -> Option<ID3D12Resource> {
     let taken = {
@@ -1675,6 +1788,7 @@ fn take_batch_buffer(size: u64) -> Option<ID3D12Resource> {
     let host = host()?;
     let made = crate::card_pool::buffer(&host.device, size).or_else(|| host.later_uav_buffer(size))?;
     name(&made, || format!("indirect batches {size:#x}"));
+    crate::commit::note(crate::commit::Churn::BatchMade, 1);
     Some(made)
 }
 
@@ -1682,8 +1796,8 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
     if buffers.is_empty() {
         return;
     }
-    // (Under the commit's low line, `crate::commit`, the fewer.)
-    let limit = if keep_freed() && !crate::commit::low() { SPARE_BATCH_MAX } else { 16 };
+    // (Under the commit floor, `crate::commit`, the fewer.)
+    let limit = batch_spares_kept(crate::commit::pressed());
     let mut overflow = Vec::new();
     {
         let mut spare = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -1695,6 +1809,7 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
             }
         }
     }
+    crate::commit::note(crate::commit::Churn::BatchDropped, overflow.len() as u64);
     drop(overflow);
 }
 
@@ -1721,8 +1836,6 @@ fn trim_unneeded() {
     }
     upq::trim();
     send::trim();
-    crate::bigalloc::trim_periodic();
-    crate::commit::compact_heap_periodic();
 }
 
 /// Lets go of the spare batch buffers (under the commit floor,
@@ -2368,11 +2481,46 @@ fn record_twin_copy(
     }
 }
 
+/// What `ORLA_D3D12_DRED` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DredMode {
+    Off,
+    /// Breadcrumbs, markers and texts (diagnostics builds).
+    Full,
+    /// Breadcrumbs and the faulting address (diagnostics builds).
+    Light,
+    /// Only the faulting address, in every build.
+    Faults,
+}
+
+/// [`DredMode`] for the value of `ORLA_D3D12_DRED`: `faults` in any build,
+/// the others (any switch that is on, and `light`) only with `diagnostics`.
+fn dred_mode(value: Option<&std::ffi::OsStr>, diagnostics: bool) -> DredMode {
+    let Some(value) = value else { return DredMode::Off };
+    if value == "faults" {
+        DredMode::Faults
+    } else if !diagnostics {
+        DredMode::Off
+    } else if value == "light" {
+        DredMode::Light
+    } else if crate::switch::value_is_on(Some(value)) {
+        DredMode::Full
+    } else {
+        DredMode::Off
+    }
+}
+
+fn dred_asked() -> DredMode {
+    static MODE: OnceLock<DredMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        dred_mode(std::env::var_os("ORLA_D3D12_DRED").as_deref(), cfg!(feature = "diagnostics"))
+    })
+}
+
 /// Whether device-removed data is on (`ORLA_D3D12_DRED`, diagnostics
 /// builds).
 pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(feature = "diagnostics") && crate::switch::on("ORLA_D3D12_DRED") && !dred_faults() && !dred_light())
+    dred_asked() == DredMode::Full
 }
 
 /// Breadcrumbs and the faulting address, but no markers and no texts
@@ -2380,25 +2528,20 @@ pub(crate) fn dred_on() -> bool {
 /// which of its commands, and the pipelines the list binds; formatting a text
 /// for every command is what makes the whole of it slow.
 pub(crate) fn dred_light() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("ORLA_D3D12_DRED").is_some_and(|v| v == "light")
-    })
+    dred_asked() == DredMode::Light
 }
 
 /// Any of the three.
 pub(crate) fn dred_any() -> bool {
-    dred_on() || dred_light() || dred_faults()
+    dred_asked() != DredMode::Off
 }
 
 /// Whether only the faulting address of a removed device is kept
-/// (`ORLA_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts, so
-/// it costs next to nothing and can stay on while the title is played.
+/// (`ORLA_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts. It
+/// is accepted in every build, the one for normal play included; nothing
+/// turns it on unless asked.
 pub(crate) fn dred_faults() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("ORLA_D3D12_DRED").is_some_and(|v| v == "faults")
-    })
+    dred_asked() == DredMode::Faults
 }
 
 /// The lists alive while device-removed data is on, by the number their name
@@ -3536,6 +3679,35 @@ fn fill_is_titles(src: usize, len: usize) -> bool {
     !crate::watch::landed_lately(src, len, 600) || mode == 1 && crate::watch::written_since_taken(src, len)
 }
 
+/// Whether a copy at its place in a list ([`place`]) into bytes that flights in the air may write is taken for
+/// the title's own: title memory takes it at submission, as with nothing in the air, and the steps of the
+/// submission that read its destination on the CPU do not wait for the flights (`ORLA_PLACED_TITLE=1`; off
+/// by default).
+///
+/// The title copies a few hundred bytes of constants a frame into its ring, in the heap that the skinning
+/// passes declare written as a whole, and fills a constant buffer from them in the same submission. Left to
+/// the card alone, the fill stands until every flight has landed.
+///
+/// `declared`: whether a flight in the air declares the destination at all. Where none does, nothing in the
+/// air can write it, so only the copy's source is in question ([`fill_is_titles`]). Where one does, the
+/// destination counts as the title's while no shader's write went into it in the last 600 frames.
+/// `ORLA_PLACED_UNDECLARED=0`: the last 600 frames asked of every destination.
+///
+/// The reference of the destination's host copy is left as it is (it takes the bytes when this submission
+/// lands, [`place::Placed::prepare`]): a flight ahead of it, whose snapshot holds the bytes from before the
+/// copy, finds them equal to the reference and puts nothing over the copy in title memory.
+///
+/// What can go wrong: a flight in the air whose shader does write those bytes, for the first time in 600
+/// frames, lands after the copy was taken: title memory holds its bytes, not the copy's, until this submission
+/// lands (the card has them in the right order all along).
+fn placed_is_titles(dst: usize, len: usize, declared: bool) -> bool {
+    const SMALL: usize = 64 << 10;
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var_os("ORLA_PLACED_TITLE").is_some_and(|v| v == "1"));
+    on && len <= SMALL
+        && (!declared && crate::toggled!("ORLA_PLACED_UNDECLARED") || !crate::watch::landed_lately(dst, len, 600))
+}
+
 /// Diagnostics: the waits for flights, by what waited, why it was not done
 /// on the card ([`card_steps`]), its bytes, and the declared write it lies
 /// in (start, bytes).
@@ -4612,6 +4784,7 @@ pub(crate) mod rec;
 mod reaper;
 mod send;
 mod send_stage;
+mod slow;
 mod upq;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -6725,7 +6898,7 @@ impl Host {
         crate::copystat::submission_begins();
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
-        let mut stage = crate::timeline::span("submit: the submission lock");
+        let mut stage = slow::Stages::new("submit: the submission lock", runs.len());
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         let was_working = working(true);
         submitting(1, runs.len());
@@ -6810,20 +6983,24 @@ impl Host {
             // (With the send stage: nothing in the air means every handed
             // submission has run; this waits for the end of its thread's
             // call, if it is still in it.)
+            stage.part(slow::Part::SendStage);
             send_stage::drain();
+            stage.part(slow::Part::Sweep);
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(&mut stage);
             SWEPT.store(now_ms(), Ordering::Relaxed);
         } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + sweep_behind_ms() {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
+            stage.part(slow::Part::Settle);
             self.settle(&mut submitted, WHY_SYNC);
+            stage.part(slow::Part::Sweep);
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(&mut stage);
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         let behind = late && flying();
@@ -7918,14 +8095,6 @@ impl HostList {
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_writing_twins.store(false, Ordering::Relaxed);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        {
-            let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.as_ref().is_some_and(|&(_, cap)| cap > (1 << 20))
-                && let Some((buf, _)) = slot.take()
-            {
-                retire_resource(buf);
-            }
-        }
         #[cfg(feature = "diagnostics")]
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
@@ -9352,17 +9521,33 @@ impl HostList {
                         crate::port_journal::prep_wrote();
                     }
                     let free = !touches(air, p.src, p.src + p.len) && !touches(air, p.dst, p.dst + p.len);
+                    // Under flights' declared writes, but the title's own by what has landed there
+                    // (`placed_is_titles`).
+                    let titles = !free && p.titles(air);
                     batch.fill();
-                    if free {
+                    if free || titles {
                         if !batch.due.is_empty() {
                             batch.refresh_textures();
                         }
                         batch.title_written_range(p.dst, p.len);
                     }
-                    if let Some(bytes) = p.prepare(free) {
+                    if titles {
+                        static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let n = TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n.is_power_of_two() {
+                            tracing::info!(
+                                n,
+                                dst = format_args!("{:#x}", p.dst),
+                                src = format_args!("{:#x}", p.src),
+                                len = p.len,
+                                "a copy at its place taken for the title's own under flights' declared writes (ORLA_PLACED_TITLE)"
+                            );
+                        }
+                    }
+                    if let Some(bytes) = p.prepare(free, titles) {
                         batch.placed.push((p.shadow.clone(), p.dst, bytes));
                     }
-                    batch.unlanded.placed(p, free, &deferred.programs, i);
+                    batch.unlanded.placed(p, free || titles, &deferred.programs, i);
                     (started, p.len)
                 }
                 Step::Refresh(shadow, address, len) => {
@@ -9502,7 +9687,14 @@ impl Host {
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
-        if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
+        // Said once in five seconds at most: with another program holding much of the card the budget
+        // swings between two values many times a second, and each telling writes three lines and has the
+        // sampler look at every program.
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let moved = last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20);
+        let (ms, said) = (now_ms().max(1), SAID.load(Ordering::Relaxed));
+        if moved && (said == 0 || ms.saturating_sub(said) >= 5000) {
+            SAID.store(ms, Ordering::Relaxed);
             tracing::info!(
                 "the system changed the budget of the card's memory from {} MB to {} MB (frame {}); at the last look {} MB of the card's and {} MB of the PC's shared memory were in use",
                 last[0] >> 20,
@@ -10143,12 +10335,61 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Until the first present the window has no picture of the card's: its
+    // background is painted here, so that it never opens plain black or
+    // with what lay behind it. From then on nothing is erased, as before.
+    const WM_ERASEBKGND: u32 = 0x0014;
+    if message == WM_ERASEBKGND {
+        if !PRESENTED_ONCE.load(Ordering::Relaxed) {
+            paint_waiting(hwnd, wparam.0);
+        }
+        return LRESULT(1);
+    }
     // The overlay's keys and, with its menu open, the input.
     if let Some(answer) = crate::overlay::input::message(hwnd.0 as isize, message, wparam.0, lparam.0) {
         return LRESULT(answer);
     }
     // SAFETY: the default handling for our window.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// Whether a frame has been presented to our window ([`presented_once`]).
+static PRESENTED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A frame was presented: the window's background is no longer painted.
+pub(crate) fn presented_once() {
+    PRESENTED_ONCE.store(true, Ordering::Relaxed);
+}
+
+/// The window before its first frame: the launcher's night colour and a line
+/// that says the game is starting, drawn into `dc` (the erase message's).
+fn paint_waiting(hwnd: HWND, dc: usize) {
+    use windows_sys::Win32::Foundation::RECT as Rect;
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateSolidBrush, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect, SetBkMode, SetTextColor,
+        TRANSPARENT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    if dc == 0 {
+        return;
+    }
+    let english = std::env::var("ORLA_LANGUAGE").is_ok_and(|v| v == "en");
+    let text: Vec<u16> = if english { "Orla  -  Starting the game" } else { "Orla  -  Iniciando o jogo" }.encode_utf16().collect();
+    // SAFETY: our window and the device context its erase message carries;
+    // the brush is deleted here.
+    unsafe {
+        let mut all = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetClientRect(hwnd.0, &mut all) == 0 {
+            return;
+        }
+        // 0x00BBGGRR: the launcher's #21162b, and its cream for the line.
+        let brush = CreateSolidBrush(0x002b_1621);
+        FillRect(dc as _, &all, brush);
+        DeleteObject(brush);
+        SetBkMode(dc as _, TRANSPARENT as i32);
+        SetTextColor(dc as _, 0x00e5_f2ff);
+        DrawTextW(dc as _, text.as_ptr(), text.len() as i32, &mut all, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 }
 
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {

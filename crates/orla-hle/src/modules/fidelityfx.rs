@@ -456,6 +456,7 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
         "FidelityFX: selected PC upscaler (in place of the title's console FidelityFX)"
     );
     orla_gpu::overlay::set_upscaler(format!("AMD FSR {version} (PC FidelityFX)"));
+    orla_gpu::overlay::upscaling::serve_fsr(&version);
     // FSR frame generation, if asked for (ORLA_FSR_FRAMEGEN): its DLL from
     // the same folder; without it, upscaling only (said which file to copy).
     orla_gpu::framegen::use_dir(dir);
@@ -471,6 +472,11 @@ pub fn on_frame_interval(f: impl Fn(f64) + Send + Sync + 'static) {
 /// (said so).
 pub fn without_upscaler() {
     orla_gpu::framegen::no_upscaler();
+}
+
+/// The quality mode the launch chose (0 native .. 4 ultra performance), for the FPS panel.
+pub fn quality_chosen(mode: u8) {
+    orla_gpu::overlay::upscaling::set_quality(mode);
 }
 
 /// A setting the overlay's menu saved (`overlay.txt in the current Orla profile`):
@@ -524,6 +530,7 @@ pub fn use_dlss(streamline_dir: Option<&Path>, quality_mode: u8) -> Result<(), S
         "NVIDIA DLSS: selected PC upscaler (in place of the title's console FidelityFX)"
     );
     orla_gpu::overlay::set_upscaler(format!("NVIDIA DLSS {ver} (Streamline)"));
+    orla_gpu::overlay::upscaling::serve_dlss();
     Ok(())
 }
 
@@ -1189,6 +1196,7 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
                 "AMD FSR {name} (PC FidelityFX) · {}×{} → {}×{}",
                 dispatch.render_size[0], dispatch.render_size[1], output_size[0], output_size[1]
             ));
+            orla_gpu::overlay::upscaling::serve_fsr(name);
         }
         code
     })
@@ -1361,6 +1369,7 @@ fn record_dlss_dispatch(
 
     if orla_gpu::dlss::evaluate_dlss(list, &req) {
         orla_gpu::external::output_written(output);
+        orla_gpu::overlay::upscaling::dispatched(dispatch.render_size, output_size);
         ctx.first_dispatch.call_once(|| {
             let ver = orla_gpu::dlss::dlss_version_label();
             tracing::info!(
@@ -1454,6 +1463,7 @@ fn record_dispatch(
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     if code == OK {
         orla_gpu::external::output_written(output);
+        orla_gpu::overlay::upscaling::dispatched(dispatch.render_size, output_size);
         // FSR frame generation's prepare pass, right behind on the same list,
         // from the same depth and motion vectors in the same states.
         orla_gpu::framegen::prepare(list, &prepare_inputs(dispatch, &ctx.creation.description));

@@ -24,17 +24,12 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// The encoding of entries ([`encode`]), part of the key.
 const FORMAT: u32 = 2;
 /// Packed append-only shader store filename inside the shader cache directory.
 const PACK_FILE: &str = "shaders-pack.bin";
-/// Compact sidecar index for `shaders-pack.bin`: avoids mapping or scanning the
-/// multi-GB pack file on every startup (~5.8 MB for 133k entries).
-const PACK_INDEX_FILE: &str = "shaders-pack.idx";
-const PACK_INDEX_MAGIC: &[u8; 8] = b"VSHIDX01";
-const PACK_INDEX_ENTRY: usize = 32 + 8 + 4;
 
 use orla_pipeline::{Cache, CacheKey, Converter};
 use orla_shader::emit::{HostShader, PixelMask, StaticSampler, UserData};
@@ -51,6 +46,13 @@ static MISSES: AtomicU64 = AtomicU64::new(0);
 static STALE: AtomicU64 = AtomicU64::new(0);
 static REFRESHED: AtomicU64 = AtomicU64::new(0);
 static CHANGED: AtomicU64 = AtomicU64::new(0);
+/// With `ORLA_COUNTED_LOOPS=1`, over the programs this process translated:
+/// the programs with a raised loop, the loops raised, the counted loops left
+/// at their cap, and the most passes a loop was raised to.
+static COUNTED_PROGRAMS: AtomicU64 = AtomicU64::new(0);
+static COUNTED_RAISED: AtomicU64 = AtomicU64::new(0);
+static COUNTED_HELD: AtomicU64 = AtomicU64::new(0);
+static COUNTED_MOST: AtomicU32 = AtomicU32::new(0);
 
 /// The build of the translator (the BLAKE3 of its sources, `build.rs`).
 const SOURCE: &str = env!("ORLA_TRANSLATOR");
@@ -75,82 +77,122 @@ fn pack_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("ORLA_SHADER_PACK").is_none_or(|v| v != "0"))
 }
 
+/// Read-only memory-mapped snapshot of `shaders-pack.bin` at startup.
+#[cfg(windows)]
+struct MappedRead {
+    at: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+    _file: File,
+}
+
+#[cfg(windows)]
+// SAFETY: read-only memory view backed by an open file handle.
+unsafe impl Send for MappedRead {}
+#[cfg(windows)]
+// SAFETY: read-only memory view backed by an open file handle.
+unsafe impl Sync for MappedRead {}
+
+#[cfg(windows)]
+impl MappedRead {
+    fn open(path: &Path) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+        };
+        let file = File::open(path).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        if len == 0 {
+            return None;
+        }
+        // SAFETY: `file` is open and kept alive in `_file` until after unmap.
+        let at = unsafe {
+            let mapping = CreateFileMappingW(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            );
+            if mapping.is_null() {
+                return None;
+            }
+            let at = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len);
+            CloseHandle(mapping);
+            at
+        };
+        (!at.Value.is_null()).then_some(Self { at, len, _file: file })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: `at` maps `len` readable bytes until dropped.
+        unsafe { std::slice::from_raw_parts(self.at.Value.cast::<u8>(), self.len) }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MappedRead {
+    fn drop(&mut self) {
+        // SAFETY: `at` was returned by `MapViewOfFile`.
+        unsafe { windows_sys::Win32::System::Memory::UnmapViewOfFile(self.at) };
+    }
+}
+
 /// Single append-only packed file storing encoded `VSH2` shaders:
 /// `[key: 32 bytes][len: u32 LE][payload: len bytes]`.
 ///
-/// Uses a compact sidecar index (`shaders-pack.idx`) and positional `seek_read`
-/// instead of memory-mapping the multi-GB pack file, saving several GB of
-/// process working set and OS file-cache pressure while starting in milliseconds.
+/// Eliminates tens of thousands of individual NTFS file opens/renames (and
+/// per-file Windows Defender scans) during `orla shaders`, `orla warm`,
+/// and game startup while staying 100% backwards-compatible with loose files.
 struct ShaderPack {
+    #[cfg(windows)]
+    mapped: Option<MappedRead>,
     reader: File,
     writer: Mutex<(File, u64)>,
     index: RwLock<HashMap<[u8; 32], (u64, u32)>>,
 }
 
-fn load_pack_index(idx_path: &Path, pack_len: u64) -> Option<(HashMap<[u8; 32], (u64, u32)>, u64)> {
-    let raw = std::fs::read(idx_path).ok()?;
-    if raw.len() < 16 || &raw[..8] != PACK_INDEX_MAGIC {
-        return None;
-    }
-    let indexed_end = u64::from_le_bytes(raw[8..16].try_into().ok()?);
-    if indexed_end > pack_len {
-        return None;
-    }
-    let body = &raw[16..];
-    if !body.len().is_multiple_of(PACK_INDEX_ENTRY) {
-        return None;
-    }
-    let count = body.len() / PACK_INDEX_ENTRY;
-    let mut index = HashMap::with_capacity(count);
-    for chunk in body.as_chunks::<PACK_INDEX_ENTRY>().0 {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&chunk[..32]);
-        let off = u64::from_le_bytes(chunk[32..40].try_into().ok()?);
-        let len = u32::from_le_bytes(chunk[40..44].try_into().ok()?);
-        if off.checked_add(u64::from(len)).is_some_and(|end| end <= indexed_end) {
-            index.insert(key, (off, len));
-        }
-    }
-    Some((index, indexed_end))
-}
-
-fn save_pack_index(idx_path: &Path, index: &HashMap<[u8; 32], (u64, u32)>, indexed_end: u64) {
-    let mut out = Vec::with_capacity(16 + index.len() * PACK_INDEX_ENTRY);
-    out.extend_from_slice(PACK_INDEX_MAGIC);
-    out.extend_from_slice(&indexed_end.to_le_bytes());
-    for (key, &(off, len)) in index {
-        out.extend_from_slice(key);
-        out.extend_from_slice(&off.to_le_bytes());
-        out.extend_from_slice(&len.to_le_bytes());
-    }
-    let tmp = idx_path.with_extension(format!("idx.tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, &out).is_ok() {
-        let _ = std::fs::rename(&tmp, idx_path);
-        let _ = std::fs::remove_file(&tmp);
-    }
-}
-
 impl ShaderPack {
     fn open(dir: &Path) -> std::io::Result<Self> {
         let path = dir.join(PACK_FILE);
-        let idx_path = dir.join(PACK_INDEX_FILE);
         let writer_file = OpenOptions::new().create(true).append(true).open(&path)?;
         let reader = File::open(&path)?;
         let file_len = reader.metadata()?.len();
 
-        let (mut index, mut scan_from) = load_pack_index(&idx_path, file_len).unwrap_or_else(|| (HashMap::new(), 0));
-        let mut valid_end = scan_from;
-        let mut dirty = false;
+        #[cfg(windows)]
+        let mapped = MappedRead::open(&path);
 
-        if scan_from < file_len {
-            use std::io::{BufReader, Read, Seek, SeekFrom};
-            let mut r = BufReader::new(File::open(&path)?);
-            if scan_from > 0 && r.seek(SeekFrom::Start(scan_from)).is_err() {
-                index.clear();
-                scan_from = 0;
-                let _ = r.seek(SeekFrom::Start(0));
+        let mut index = HashMap::new();
+        let mut valid_end = 0u64;
+        #[cfg(windows)]
+        let scanned_mapped = if let Some(ref m) = mapped {
+            let data = m.bytes();
+            let mut at = 0usize;
+            while at + 36 <= data.len() {
+                let len = u32::from_le_bytes([data[at + 32], data[at + 33], data[at + 34], data[at + 35]]) as usize;
+                let payload_start = at + 36;
+                let Some(record_end) = payload_start.checked_add(len) else { break };
+                if record_end > data.len() {
+                    break;
+                }
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&data[at..at + 32]);
+                index.insert(key, (payload_start as u64, len as u32));
+                at = record_end;
             }
-            let mut at = scan_from;
+            valid_end = at as u64;
+            true
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let scanned_mapped = false;
+
+        if !scanned_mapped && file_len > 0 {
+            use std::io::{BufReader, Read};
+            let mut r = BufReader::new(File::open(&path)?);
+            let mut at = 0u64;
             let mut hdr = [0u8; 36];
             while r.read_exact(&mut hdr).is_ok() {
                 let len = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]);
@@ -163,23 +205,23 @@ impl ShaderPack {
                 key.copy_from_slice(&hdr[..32]);
                 index.insert(key, (payload_start, len));
                 at = record_end;
-                dirty = true;
             }
             valid_end = at;
         }
 
-        if dirty && valid_end > 0 {
-            save_pack_index(&idx_path, &index, valid_end);
-        }
-
+        // Write cursor starts at actual EOF (not `valid_end`, so if a concurrent
+        // process is mid-append we never overwrite it; if the tail is torn, new
+        // records appended after EOF are fine or wait — on single-process open
+        // we only truncate when we hold no mapped view past `valid_end`).
         let eof = file_len.max(valid_end);
         tracing::info!(
             entries = index.len(),
             bytes = file_len,
-            indexed_from_sidecar = !dirty && file_len > 0,
             "packed shader cache ready"
         );
         Ok(Self {
+            #[cfg(windows)]
+            mapped,
             reader,
             writer: Mutex::new((writer_file, eof)),
             index: RwLock::new(index),
@@ -198,6 +240,13 @@ impl ShaderPack {
             let idx = self.index.read().unwrap_or_else(|e| e.into_inner());
             *idx.get(key)?
         };
+        #[cfg(windows)]
+        if let Some(ref m) = self.mapped {
+            let end = (off as usize).checked_add(len as usize)?;
+            if end <= m.len {
+                return decode(&m.bytes()[off as usize..end]);
+            }
+        }
         let mut buf = vec![0u8; len as usize];
         self.read_at(off, &mut buf).ok()?;
         decode(&buf)
@@ -264,8 +313,25 @@ impl ShaderPack {
             .copied()
             .collect();
         for (off, len) in entries {
-            let mut buf = vec![0u8; len as usize];
-            let decoded = self.read_at(off, &mut buf).ok().and_then(|()| decode(&buf));
+            let decoded = {
+                #[cfg(windows)]
+                {
+                    if let Some(ref m) = self.mapped
+                        && let Some(end) = (off as usize).checked_add(len as usize)
+                        && end <= m.len
+                    {
+                        decode(&m.bytes()[off as usize..end])
+                    } else {
+                        let mut buf = vec![0u8; len as usize];
+                        self.read_at(off, &mut buf).ok().and_then(|()| decode(&buf))
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let mut buf = vec![0u8; len as usize];
+                    self.read_at(off, &mut buf).ok().and_then(|()| decode(&buf))
+                }
+            };
             if let Some((shader, _)) = decoded {
                 for s in shader.static_samplers {
                     let key = [
@@ -360,6 +426,13 @@ fn build() -> [u8; 32] {
                 "ORLA_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
+        if orla_shader::emit::counted_loops() {
+            tracing::info!(
+                revision = orla_shader::emit::COUNTED_REVISION,
+                most = orla_shader::emit::COUNTED_MOST_PASSES,
+                "ORLA_COUNTED_LOOPS: loops that count to a number in the code keep that count as their limit, up to `most` passes; these translations are cached apart from the default ones"
+            );
+        }
         let mut bytes = if keyed_by_source() {
             SOURCE.as_bytes().to_vec()
         } else {
@@ -433,7 +506,13 @@ fn build() -> [u8; 32] {
             bytes.push(fm);
         }
         if orla_shader::emit::wave32_relax() {
-            bytes.extend_from_slice(b"ORLA_WAVE32_RELAX=1");
+            // =2: the form in which a 64-lane host keeps programs that cross halves
+            // in 64-lane waves.
+            bytes.extend_from_slice(b"ORLA_WAVE32_RELAX=2");
+        }
+        // Only when on, so the default key and every entry made under it stay.
+        if let Some(part) = counted_loops_key(orla_shader::emit::counted_loops()) {
+            bytes.extend_from_slice(&part);
         }
         bytes
     });
@@ -476,7 +555,11 @@ pub fn translation_hex() -> String {
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let _ = crate::host::host();
     let misses = MISSES.load(Ordering::Relaxed);
-    let translate = |c: &[u8]| orla_shader::emit::translate(c).map_err(|e| e.to_string());
+    let translate = |c: &[u8]| {
+        noting_literal_loops(orla_shader::emit::counted_loops(), c, || {
+            orla_shader::emit::translate(c).map_err(|e| e.to_string())
+        })
+    };
     let shader = match CACHE.get() {
         Some(cache) => cached_with_pack(cache, PACK.get(), &build(), SOURCE, container, translate, true)?,
         None => translate(container)?,
@@ -566,6 +649,75 @@ fn cull_floor_mb() -> u32 {
     })
 }
 
+/// The part of the cache key for `ORLA_COUNTED_LOOPS=1`: none when off, so
+/// the default key and every entry made under it stay.
+fn counted_loops_key(on: bool) -> Option<Vec<u8>> {
+    on.then(|| {
+        format!("ORLA_COUNTED_LOOPS=1;revision={}", orla_shader::emit::COUNTED_REVISION).into_bytes()
+    })
+}
+
+/// The census totals after a program was added ([`add_found`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CensusTotals {
+    programs: u64,
+    raised: u64,
+    held: u64,
+    most: u32,
+}
+
+/// Serializes adding to the totals with writing the line for them, so the lines come in the order of the totals.
+static CENSUS_LINES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Adds one program's census to the running totals and calls `write` with them before another program can be added.
+fn add_found(found: &orla_shader::emit::LiteralLoops, write: impl FnOnce(CensusTotals)) {
+    let _lines = CENSUS_LINES.lock().unwrap_or_else(|e| e.into_inner());
+    let programs = COUNTED_PROGRAMS.fetch_add(u64::from(found.raised > 0), Ordering::Relaxed)
+        + u64::from(found.raised > 0);
+    let raised = COUNTED_RAISED.fetch_add(u64::from(found.raised), Ordering::Relaxed) + u64::from(found.raised);
+    let held = COUNTED_HELD.fetch_add(u64::from(found.held), Ordering::Relaxed) + u64::from(found.held);
+    let most = COUNTED_MOST.fetch_max(found.most, Ordering::Relaxed).max(found.most);
+    write(CensusTotals { programs, raised, held, most });
+}
+
+/// Whether a program goes into the census: it translated and has a counted loop, raised or held.
+fn in_census(translated: bool, found: &orla_shader::emit::LiteralLoops) -> bool {
+    translated && (found.raised > 0 || found.held > 0)
+}
+
+/// Runs `translate`; with the switch on, logs the loops of a program that
+/// translated and has loops that count to a number in the code, and adds them
+/// to the running totals. A program that did not translate is neither logged
+/// nor counted.
+fn noting_literal_loops(
+    on: bool,
+    container: &[u8],
+    translate: impl FnOnce() -> Result<HostShader, String>,
+) -> Result<HostShader, String> {
+    if !on {
+        return translate();
+    }
+    let (shader, found) = orla_shader::emit::with_literal_loops(translate);
+    if in_census(shader.is_ok(), &found) {
+        add_found(&found, |totals| {
+            tracing::info!(
+                hash = &blake3::hash(container).to_hex()[..16],
+                cap = found.cap,
+                raised = found.raised,
+                passes = found.most,
+                held = found.held,
+                held_passes = found.held_most,
+                programs_so_far = totals.programs,
+                raised_so_far = totals.raised,
+                held_so_far = totals.held,
+                most_so_far = totals.most,
+                "ORLA_COUNTED_LOOPS: loops of this program that count to a number in the code: raised to that count, or held at the stage's cap (past the most passes allowed, or inside or around another loop); the _so_far totals are over the programs that translated: programs_so_far counts those with a raised loop, the others add up all their loops, and the last line has the largest"
+            );
+        });
+    }
+    shader
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
@@ -578,12 +730,14 @@ pub(crate) fn host_shader_masked(container: &[u8], mask: PixelMask) -> Result<Ho
 
 fn host_shader_as(container: &[u8], mask: Option<PixelMask>) -> Result<HostShader, String> {
     let translate = |c: &[u8]| {
-        let run = || orla_shader::emit::translate(c);
-        match mask {
-            Some(mask) => orla_shader::emit::with_pixel_mask(mask, run),
-            None => run(),
-        }
-        .map_err(|e| e.to_string())
+        noting_literal_loops(orla_shader::emit::counted_loops(), c, || {
+            let run = || orla_shader::emit::translate(c);
+            match mask {
+                Some(mask) => orla_shader::emit::with_pixel_mask(mask, run),
+                None => run(),
+            }
+            .map_err(|e| e.to_string())
+        })
     };
     // The title's batch culling programs get a floor under their stores
     // through the whole-heap view ([`CULLS`], [`cull_floor_mb`]): their
@@ -1221,6 +1375,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_counted_loops_key_part_is_there_only_when_on() {
+        assert_eq!(counted_loops_key(false), None);
+        assert_eq!(
+            counted_loops_key(true),
+            Some(format!("ORLA_COUNTED_LOOPS=1;revision={}", orla_shader::emit::COUNTED_REVISION).into_bytes())
+        );
+    }
+
+    #[test]
+    fn census_lines_come_in_the_order_of_their_totals() {
+        let found = orla_shader::emit::LiteralLoops { raised: 1, ..Default::default() };
+        let seen = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        add_found(&found, |t| {
+                            std::thread::yield_now();
+                            seen.lock().unwrap().push(t.raised);
+                        });
+                    }
+                });
+            }
+        });
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 400);
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "a line carried a total older than the one before it");
+    }
+
+    #[test]
+    fn a_program_that_did_not_translate_is_not_in_the_census() {
+        let loops = orla_shader::emit::LiteralLoops { raised: 2, held: 1, ..Default::default() };
+        let none = orla_shader::emit::LiteralLoops::default();
+        assert!(in_census(true, &loops));
+        assert!(!in_census(false, &loops));
+        assert!(!in_census(true, &none));
+    }
+
+    #[test]
+    fn the_census_wrapper_passes_a_result_through_when_off() {
+        let _lines = CENSUS_LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let totals = || {
+            (
+                COUNTED_PROGRAMS.load(Ordering::Relaxed),
+                COUNTED_RAISED.load(Ordering::Relaxed),
+                COUNTED_HELD.load(Ordering::Relaxed),
+                COUNTED_MOST.load(Ordering::Relaxed),
+            )
+        };
+        let before = totals();
+        let out = noting_literal_loops(false, b"c", || Err("x".to_owned()));
+        assert_eq!(out.err(), Some("x".to_owned()));
+        assert_eq!(totals(), before);
+    }
 }
 
 /// None if there is no usable cache, otherwise the packed prefix (or loose storage).

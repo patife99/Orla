@@ -3095,15 +3095,16 @@ fn act(window: HWND, what: What) {
         }
         What::Defaults => {
             let cur = chosen(window);
-            let (vendor, vram_mb) = with(|s| s.gpu.as_ref().map(|g| (g.vendor, g.vram_mb))).flatten().map_or((None, 0), |(v, m)| (Some(v), m));
-            let mut next = Choices {
-                exe: cur.exe,
-                adapter: cur.adapter,
-                save_profile: cur.save_profile,
-                ..Choices::default_for(vendor)
-            };
-            next.apply_vram_defaults(vram_mb);
-            show(window, next);
+            let vendor = with(|s| s.gpu.as_ref().map(|g| g.vendor)).flatten();
+            show(
+                window,
+                Choices {
+                    exe: cur.exe,
+                    adapter: cur.adapter,
+                    save_profile: cur.save_profile,
+                    ..Choices::default_for(vendor)
+                },
+            );
             refresh_cache(window);
             return;
         }

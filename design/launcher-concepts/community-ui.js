@@ -22,7 +22,7 @@ window.OrlaCommunity=(()=>{
       if(action==='link'||action==='reopen'){const result=await window.orlaDesktop[action==='link'?'communityLinkStart':'communityLinkReopen']();if(result.error)throw Error(result.error);state=result;}
       else if(action==='cancel')state=await request('community/link/cancel',{});
       else if(action==='revoke'){state=await request('community/revoke',{});preview=null;}
-      else if(action==='consent')state=await request('community/consent',{enabled:!state?.optIn});
+      else if(action==='consent')state=await request('community/consent',{enabled:!(state?.linked?state.optIn:state?.reports)});
       else if(action==='preview')preview=await request('community/preview',{id:run?.id});
       else if(action==='send'){const result=await request('community/send',{id:run?.id});notice=result.status==='delivery_unknown'?'communityDeliveryUnknown':result.duplicate?'communityDuplicate':'communitySent';await refresh();}
     }catch(error){notice='error:'+error.message;}finally{pending=false;await refresh();render();}

@@ -1,0 +1,51 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const edge=path.join(process.env['ProgramFiles(x86)']||'C:\Program Files (x86)','Microsoft','Edge','Application','msedge.exe');
+test('the dock says when Medir o desempenho is on and the session panel shows the launch notices',{skip:process.platform!=='win32'||!fs.existsSync(edge)},async()=>{
+  const {chromium,expect}=require('@playwright/test'),browser=await chromium.launch({executablePath:edge,headless:true});
+  try{
+    const page=await browser.newPage({viewport:{width:1360,height:900},reducedMotion:'reduce'}),errors=[];page.on('pageerror',error=>errors.push(error.message));
+    const community={linked:false,optIn:false,reports:true,secureStorage:true,link:{status:'idle'}},config={...require('./engine').defaults,welcomed:true,hot:true};
+    const snapshot=()=>({config,limits:{warmWorkers:16},active:null,last:null,history:[],home:'C:\Orla-test',engine:{exists:true,measuring:{configured:true,exists:true}},gameExists:true,presenceAvailable:false});
+    await page.addInitScript(()=>{window.orlaDesktop={steamStatus:async()=>({installed:false}),updateStatus:async()=>({state:'not_configured',configured:false,currentVersion:'0.3.3'}),communityLinkStart:async()=>({linked:false,link:{status:'pending'}})};});
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url());if(url.origin!=='http://orla.test')return route.abort();
+      const json=value=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(value)});const pathname=url.pathname;
+      if(pathname==='/api/bootstrap')return json({product:'Orla Aurora',token:'test',version:'0.3.3',...snapshot()});
+      if(pathname==='/api/status')return json(snapshot());
+      if(pathname==='/api/community/status')return json(community);
+      if(pathname.startsWith('/api/'))return route.fulfill({status:404,contentType:'application/json',body:'{"error":"not_found"}'});
+      const alias=pathname==='/'?'index.html':pathname.endsWith('orla-mark.png')?'assets/orla-mark.png':pathname.slice(1),file=path.resolve(__dirname,alias),relative=path.relative(__dirname,file);if(relative.startsWith('..')||!fs.existsSync(file))return route.abort();
+      const contentType=({'.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png'})[path.extname(file)]||'application/octet-stream';return route.fulfill({status:200,contentType,body:fs.readFileSync(file)});
+    });
+    await page.goto('http://orla.test/');
+    const note=page.locator('.a-dock [data-hot-note]');
+    await expect(note).toBeVisible();await expect(note).toContainText('Medir o desempenho está ligado');
+    await page.evaluate(()=>{config.hot=false;updateShell();});await expect(note).toBeHidden();
+    await page.evaluate(()=>{config.hot=true;snapshot.engine.measuring.exists=false;updateShell();});await expect(note).toContainText('O motor de medição não está no pacote');
+    await page.evaluate(()=>{polling=true;snapshot.active={id:'ui-notice',action:'run',status:'running',stage:'checking',directory:'test-only',presence:'off',config:{...config},notices:[{key:'commit_restart',free:45,need:48},{key:'radeonRefused',names:'AMDRSServ.exe'}]};openPanel('session');});
+    const panel=page.locator('#panel');
+    await expect(panel).toContainText('Pouca memória virtual livre no Windows: 45 GB');await expect(panel).toContainText('AMDRSServ.exe');
+    await page.evaluate(()=>{config.language='en';content.innerHTML=sessionMarkup();});
+    await expect(panel).toContainText('Little virtual memory left in Windows: 45 GB');
+    await page.evaluate(()=>{config.language='pt-BR';snapshot.pipelineList={shipped:true};changeTab('library');});
+    const library=page.locator('#view-library');
+    for(const text of ['Lista de pipelines','Usar a lista incluída no Orla','Adicionar a lista incluída agora','Importar lista','Exportar lista'])await expect(library).toContainText(text);
+    await page.evaluate(()=>{snapshot.pipelineList={shipped:false};renderWorkspace();});
+    await expect(library).toContainText('Este pacote não traz uma lista de pipelines.');await expect(library.locator('[data-pipelines="shipped"]')).toHaveCount(0);
+    await page.evaluate(()=>{snapshot.active={id:'ui-list',action:'import',status:'running',stage:'import',directory:'test-only',presence:'off',progress:{stage:'import',done:3,total:8,shaders:null},config:{...config},pipelineList:{kind:'imported',total:10,added:6,known:3,missing:1,used:4,build:'other',already:false}};openPanel('session');});
+    await expect(panel).toContainText('Importar lista de pipelines');await expect(panel).toContainText('3 / 8 arquivos do jogo verificados');
+    await expect(panel).toContainText('Lista importada: 6 pipelines novos, 3 já conhecidos e 1 sem shader');await expect(panel).toContainText('outra versão do jogo');
+    await page.evaluate(()=>{snapshot.active={...snapshot.active,pipelineList:undefined,pipelineError:'list_invalid'};content.innerHTML=sessionMarkup();});
+    await expect(panel).toContainText('não é uma lista de pipelines válida');
+    await page.evaluate(()=>{config.language='en';snapshot.active={...snapshot.active,action:'export',pipelineError:undefined,pipelineList:{kind:'exported',entries:12345,used:7,skippedBad:0,skippedInvalid:0,bytes:1}};content.innerHTML=sessionMarkup();});
+    await expect(panel).toContainText('List exported: 12,345 pipelines, 7 used in sessions.');
+    await page.evaluate(()=>{polling=false;snapshot.active=null;});
+    const profileAfter=text=>page.evaluate(value=>{config.profile='Portwatch';const field=document.createElement('input');field.dataset.setting='extra';field.value=value;config.extra=value;setting(field);return config.profile;},text);
+    assert.equal(await profileAfter(' ; ;'),'Portwatch');
+    assert.equal(await profileAfter('ORLA_COMMIT_BACKOFF=0'),'Personalizado');
+    assert.equal(await page.evaluate(()=>{config.profile='Equilíbrio';config.extra=';';setProfile('Portwatch');return config.profile;}),'Portwatch');
+    assert.equal(await page.evaluate(()=>{config.profile='Equilíbrio';config.extra='ORLA_COMMIT_BACKOFF=0';setProfile('Portwatch');return config.profile;}),'Personalizado');
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});

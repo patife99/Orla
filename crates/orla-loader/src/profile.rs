@@ -26,9 +26,9 @@ use crate::crash::locate;
 use crate::stacks::{frames_of, name_of, other_threads, start_of};
 
 /// The threads sampled: those that ran most since they were last chosen.
-const BUSIEST: usize = 28;
+pub(crate) const BUSIEST: usize = 28;
 /// How often they are chosen anew.
-const CHOOSE: Duration = Duration::from_secs(1);
+pub(crate) const CHOOSE: Duration = Duration::from_secs(1);
 
 /// What `ORLA_PROFILE` says: from, to, every, the file.
 fn asked(list: &str) -> Option<(Duration, Duration, Duration, String)> {
@@ -40,10 +40,10 @@ fn asked(list: &str) -> Option<(Duration, Duration, Duration, String)> {
     Some((of(from)?, of(to)?, of(ms / 1000.0)?, file)).filter(|(a, b, ms, f)| a < b && !ms.is_zero() && !f.is_empty())
 }
 
-struct Thread {
-    handle: HANDLE,
+pub(crate) struct Thread {
+    pub(crate) handle: HANDLE,
     start: String,
-    name: String,
+    pub(crate) name: String,
     /// Its processor time, 100 ns: at first, when last chosen, now.
     first: u64,
     last: u64,
@@ -51,14 +51,20 @@ struct Thread {
     samples: u64,
 }
 
-fn cpu(thread: HANDLE) -> u64 {
+/// A thread's kernel and user time, 100 ns.
+pub(crate) fn times(thread: HANDLE) -> (u64, u64) {
     // SAFETY: zeroed is a valid FILETIME, and the calls write them.
     let mut t: [FILETIME; 4] = unsafe { std::mem::zeroed() };
     let [a, b, c, d] = &mut t;
     // SAFETY: an open thread; the pointers are to the structures above.
     unsafe { GetThreadTimes(thread, a, b, c, d) };
     let of = |f: &FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
-    of(&t[2]) + of(&t[3])
+    (of(&t[2]), of(&t[3]))
+}
+
+fn cpu(thread: HANDLE) -> u64 {
+    let (kernel, user) = times(thread);
+    kernel + user
 }
 
 /// The windows a `ORLA_PROFILE` list asks for, and the entries that
@@ -165,7 +171,7 @@ fn profile((from, to, every, file): (Duration, Duration, Duration, String), star
         let round = Instant::now();
         if round >= choose_at {
             choose_at = round + CHOOSE;
-            choose(&mut threads, &mut chosen);
+            choose(&mut threads, &mut chosen, &[]);
         }
         let phase = phase();
         *phases.entry(phase).or_default() += 1;
@@ -181,7 +187,7 @@ fn profile((from, to, every, file): (Duration, Duration, Duration, String), star
         rounds += 1;
         std::thread::sleep(every.saturating_sub(round.elapsed()));
     }
-    choose(&mut threads, &mut chosen);
+    choose(&mut threads, &mut chosen, &[]);
     if let Err(e) = write(&file, &threads, &counts, &phases, rounds) {
         tracing::warn!(file, error = %e, "profile: failed to write profile");
     } else {
@@ -189,9 +195,10 @@ fn profile((from, to, every, file): (Duration, Duration, Duration, String), star
     }
 }
 
-/// Opens the threads that are new, and chooses the ones to sample.
-fn choose(threads: &mut HashMap<u32, Thread>, chosen: &mut Vec<u32>) {
-    for id in other_threads() {
+/// Opens the threads that are new, and chooses the ones to sample. The
+/// threads in `skip` are neither opened nor chosen.
+pub(crate) fn choose(threads: &mut HashMap<u32, Thread>, chosen: &mut Vec<u32>, skip: &[u32]) {
+    for id in other_threads().into_iter().filter(|id| !skip.contains(id)) {
         threads.entry(id).or_insert_with(|| {
             // SAFETY: opens a thread of our own process; kept open for the
             // profile's life, so the id stays its own.

@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context, Result, ensure};
 use orla_hle::known_pipelines as known;
 
-const INPUTS: [&str; 3] = ["shaders.rpf", "XboxBvhBuilder.dll", "game_scarlett_master.exe"];
+pub(super) const INPUTS: [&str; 3] = ["shaders.rpf", "XboxBvhBuilder.dll", "game_scarlett_master.exe"];
 
 fn sources(game: &Path) -> Result<(String, Vec<PathBuf>)> {
     let mut hash = blake3::Hasher::new();

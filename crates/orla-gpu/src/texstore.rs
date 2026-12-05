@@ -22,10 +22,15 @@
 //! What it assumes: two textures of one shape whose smaller levels hold the
 //! same bytes (at least `MIN_PREFIX` of them) have the same larger levels.
 //! A texture shown wrong would be one of two such. Files are never trimmed.
+//! What is kept in memory (up to 4 GiB) follows the PC's commit
+//! (`crate::commit`): nothing new is kept there under the low line, all of
+//! it goes when the valve lets go at its pace ([`trim`]; never with
+//! `ORLA_COMMIT_BACKOFF=0`), and [`find`] then reads the
+//! folder.
 
 use std::collections::HashMap;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
@@ -85,8 +90,9 @@ fn parse_line(line: &str) -> Option<(Key, Entry)> {
     Some((Key { shape, level, digest }, Entry { blob, levels }))
 }
 
+static STORE: OnceLock<Option<Store>> = OnceLock::new();
+
 fn store() -> Option<&'static Store> {
-    static STORE: OnceLock<Option<Store>> = OnceLock::new();
     STORE
         .get_or_init(|| {
             let folder = PathBuf::from(std::env::var_os("ORLA_TEXTURE_STORE").filter(|v| !v.is_empty() && v != "0")?);
@@ -122,7 +128,7 @@ fn store() -> Option<&'static Store> {
                         let Some((blob, bytes, keys)) = kept(store, job) else {
                             continue;
                         };
-                        let path = to.join(format!("{blob:032x}.lv"));
+                        let path = blob_path(&to, blob);
                         if !path.exists() {
                             let part = to.join(format!("{blob:032x}.part"));
                             if std::fs::write(&part, &bytes[..]).is_err() || std::fs::rename(&part, &path).is_err() {
@@ -136,16 +142,77 @@ fn store() -> Option<&'static Store> {
                     }
                 })
                 .ok()?;
-            Some(Store {
-                folder,
-                index: Mutex::new(index),
-                kept: Mutex::new(HashMap::new()),
-                kept_bytes: AtomicU64::new(0),
-                jobs: Mutex::new(send),
-                seen: Mutex::new(std::collections::HashSet::new()),
-            })
+            Some(Store::new(folder, index, send))
         })
         .as_ref()
+}
+
+/// The store if it was made already: for the sweep, which must not make it
+/// (and read its index) by asking.
+fn existing() -> Option<&'static Store> {
+    STORE.get()?.as_ref()
+}
+
+/// The file the levels of the texture with this digest are in.
+fn blob_path(folder: &Path, blob: u128) -> PathBuf {
+    folder.join(format!("{blob:032x}.lv"))
+}
+
+/// Most bytes of levels kept in memory now: none new under the commit's low
+/// line.
+fn kept_most() -> u64 {
+    if crate::commit::low() { 0 } else { KEPT }
+}
+
+impl Store {
+    fn new(folder: PathBuf, index: HashMap<Key, Entry>, jobs: mpsc::Sender<Job>) -> Store {
+        Store {
+            folder,
+            index: Mutex::new(index),
+            kept: Mutex::new(HashMap::new()),
+            kept_bytes: AtomicU64::new(0),
+            jobs: Mutex::new(jobs),
+            seen: Mutex::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// Keeps `bytes` in memory if they are not there yet and the memory held
+    /// would not pass `most`. Whether they were kept.
+    fn hold(&self, blob: u128, bytes: &Arc<Vec<u8>>, most: u64) -> bool {
+        let len = bytes.len() as u64;
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.contains_key(&blob) || self.kept_bytes.load(Relaxed).saturating_add(len) > most {
+            return false;
+        }
+        kept.insert(blob, bytes.clone());
+        self.kept_bytes.fetch_add(len, Relaxed);
+        true
+    }
+
+    /// Takes everything held in memory: its bytes and the blobs.
+    fn take_held(&self) -> (u64, HashMap<u128, Arc<Vec<u8>>>) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let all = std::mem::take(&mut *kept);
+        let bytes: u64 = all.values().map(|b| b.len() as u64).sum();
+        self.kept_bytes.fetch_sub(bytes, Relaxed);
+        (bytes, all)
+    }
+
+    /// The levels of `blob`: from memory, or read from the folder and then
+    /// kept in memory within `most`.
+    fn levels(&self, blob: u128, most: u64) -> Option<Arc<Vec<u8>>> {
+        if let Some(held) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&blob).cloned() {
+            return Some(held);
+        }
+        let began = std::time::Instant::now();
+        let bytes = Arc::new(std::fs::read(blob_path(&self.folder, blob)).ok()?);
+        let us = began.elapsed().as_micros() as u64;
+        READ_US[0].fetch_add(us, Relaxed);
+        READ_US[1].fetch_max(us, Relaxed);
+        STATS[4].fetch_add(1, Relaxed);
+        self.hold(blob, &bytes, most);
+        Some(bytes)
+    }
 }
 
 /// Whether the store is on.
@@ -225,10 +292,7 @@ fn kept(store: &Store, job: Job) -> Option<(u128, Arc<Vec<u8>>, Vec<(Key, Entry)
             index.insert(*k, *e);
         }
     }
-    if store.kept_bytes.load(Relaxed) + bytes.len() as u64 <= KEPT {
-        store.kept_bytes.fetch_add(bytes.len() as u64, Relaxed);
-        store.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(blob, bytes.clone());
-    }
+    store.hold(blob, &bytes, kept_most());
     STATS[1].fetch_add(1, Relaxed);
     Some((blob, bytes, entries))
 }
@@ -244,19 +308,7 @@ pub(crate) fn find(shape: Shape, level: u32, smaller: &[u8]) -> Option<Arc<Vec<u
     if entry.levels != level {
         return None;
     }
-    let kept = store.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&entry.blob).cloned();
-    let bytes = match kept {
-        Some(bytes) => bytes,
-        None => {
-            let bytes = Arc::new(std::fs::read(store.folder.join(format!("{:032x}.lv", entry.blob))).ok()?);
-            STATS[4].fetch_add(1, Relaxed);
-            if store.kept_bytes.load(Relaxed) + bytes.len() as u64 <= KEPT {
-                store.kept_bytes.fetch_add(bytes.len() as u64, Relaxed);
-                store.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(entry.blob, bytes.clone());
-            }
-            bytes
-        }
-    };
+    let bytes = store.levels(entry.blob, kept_most())?;
     STATS[3].fetch_add(1, Relaxed);
     Some(bytes)
 }
@@ -268,11 +320,46 @@ pub(crate) fn line() -> Option<String> {
     Some(format!(
         "texture store (ORLA_TEXTURE_STORE), since the start: {at_start} keys from earlier runs, {kept} textures kept \
          ({} MB written, {} MB held in memory), {asked} first views from a smaller level asked, {found} found ({read} read \
-         from the folder), {} host copies made whole from it",
+         from the folder), {} host copies made whole from it; let go of its memory {} times ({} MB) as the PC ran \
+         short of commit, nothing new kept in memory under the commit's low line; reads from the folder {} ms in \
+         all, the longest {} ms",
         written >> 20,
         store.kept_bytes.load(Relaxed) >> 20,
-        PREFILLED.load(Relaxed)
+        PREFILLED.load(Relaxed),
+        TRIMMED[0].load(Relaxed),
+        TRIMMED[1].load(Relaxed) >> 20,
+        READ_US[0].load(Relaxed) / 1000,
+        READ_US[1].load(Relaxed) / 1000,
     ))
+}
+
+/// Times the memory was let go of ([`trim`]) and the bytes.
+static TRIMMED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Microseconds spent reading blobs from the folder in all, and the longest.
+static READ_US: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Lets go of every blob held in memory (the commit valve, at its pace; not
+/// with `ORLA_COMMIT_BACKOFF=0`): [`find`] reads
+/// the folder from then on. The memory is freed on `orla-later`. The bytes
+/// let go.
+pub(crate) fn trim() -> u64 {
+    let Some(store) = existing() else {
+        return 0;
+    };
+    let (bytes, gone) = store.take_held();
+    if bytes > 0 {
+        TRIMMED[0].fetch_add(1, Relaxed);
+        TRIMMED[1].fetch_add(bytes, Relaxed);
+    }
+    if !gone.is_empty() {
+        crate::host::later(move || drop(gone));
+    }
+    bytes
+}
+
+/// The megabytes held in memory, if the store is on.
+pub(crate) fn held_mb() -> Option<u64> {
+    existing().map(|s| s.kept_bytes.load(Relaxed) >> 20)
 }
 
 /// Host copies whose larger levels a list copied from the store.
@@ -290,5 +377,40 @@ mod tests {
         assert_eq!(k, key);
         assert_eq!((e.blob, e.levels), (entry.blob, entry.levels));
         assert!(parse_line("1 2 3").is_none());
+    }
+
+    fn bytes_of(len: usize) -> Arc<Vec<u8>> {
+        Arc::new((0..len).map(|i| (i % 256) as u8).collect())
+    }
+
+    #[test]
+    fn levels_let_go_of_in_memory_are_read_back_from_the_folder() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let store = Store::new(dir.path().to_path_buf(), HashMap::new(), mpsc::channel().0);
+        let blob = 0xabcdef_u128;
+        let bytes = bytes_of(4096);
+        std::fs::write(blob_path(dir.path(), blob), &bytes[..]).expect("the file");
+        assert!(store.hold(blob, &bytes, KEPT));
+        let (held, gone) = store.take_held();
+        assert_eq!((held, gone.len()), (4096, 1));
+        assert_eq!(store.kept_bytes.load(Relaxed), 0);
+        // Under the low line nothing is kept in memory.
+        assert_eq!(store.levels(blob, 0).as_deref(), Some(&*bytes));
+        assert_eq!(store.kept_bytes.load(Relaxed), 0);
+        assert_eq!(store.levels(blob, KEPT).as_deref(), Some(&*bytes));
+        assert_eq!(store.kept_bytes.load(Relaxed), 4096);
+        assert!(store.levels(0x1, KEPT).is_none());
+    }
+
+    #[test]
+    fn the_store_keeps_in_memory_only_within_what_it_may() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let store = Store::new(dir.path().to_path_buf(), HashMap::new(), mpsc::channel().0);
+        let bytes = bytes_of(4096);
+        assert!(store.hold(0xa, &bytes, 6000));
+        assert!(!store.hold(0xb, &bytes, 6000));
+        assert!(!store.hold(0xa, &bytes, 6000));
+        assert!(!store.hold(0xc, &bytes_of(10), 0));
+        assert_eq!(store.kept_bytes.load(Relaxed), 4096);
     }
 }

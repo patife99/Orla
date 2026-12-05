@@ -5,7 +5,7 @@ test('normal Your space flow links in browser, cancels, retries, translates and 
   const {chromium,expect}=require('@playwright/test'),browser=await chromium.launch({executablePath:edge,headless:true});
   try{
     const page=await browser.newPage({viewport:{width:1360,height:900},reducedMotion:'reduce'}),errors=[],routes=[];page.on('pageerror',error=>errors.push(error.message));
-    let community={linked:false,optIn:false,secureStorage:true,link:{status:'idle'}},starts=0,reopens=0,config={...require('./engine').defaults};const original={...config};
+    let community={linked:false,optIn:false,secureStorage:true,link:{status:'idle'}},starts=0,reopens=0,config={...require('./engine').defaults,welcomed:true};const original={...config};
     const snapshot=()=>({config,limits:{warmWorkers:16},active:null,last:null,history:[],home:'C:\\Orla-test',engine:{exists:false},gameExists:false,presenceAvailable:false});
     await page.addInitScript(()=>{window.orlaDesktop={steamStatus:async()=>({installed:false}),updateStatus:async()=>({state:'not_configured',configured:false,currentVersion:'0.2.5'}),communityLinkStart:async()=>fetch('/__test/start').then(r=>r.json()),communityLinkReopen:async()=>fetch('/__test/reopen').then(r=>r.json())};});
     await page.route('**/*',async route=>{

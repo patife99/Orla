@@ -1988,13 +1988,6 @@ impl DlssSwap {
             )
         };
         let tex = made.ok().and(tex)?;
-        if crate::ledger::on() {
-            static FG_UI: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-            let bytes = u64::from(size.0) * u64::from(size.1) * 4;
-            crate::ledger::note(&tex, crate::ledger::slot_in(&FG_UI, "framegen UI texture", true), bytes, || {
-                format!("DLSS-FG UI {}x{} f{}", size.0, size.1, format.0)
-            });
-        }
         self.ui = Some((tex.clone(), size, format));
         Some(tex)
     }

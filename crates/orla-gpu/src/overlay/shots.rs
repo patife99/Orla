@@ -8,6 +8,7 @@ use egui::{Color32, Pos2, Rect, pos2, vec2};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::PanelMode;
 use super::paint::Painter;
 use super::ui::{self, MenuState, Tab};
 use crate::host::{Host, transition};
@@ -211,7 +212,7 @@ fn every_tab_is_drawn_and_written() {
         }
         let mut draw_back = |ctx: &egui::Context| backdrop(ctx);
         let mut draw_front = |ctx: &egui::Context| {
-            ui::hud(ctx, &stats);
+            ui::hud(ctx, &stats, PanelMode::Complete);
             let mut actions = Vec::new();
             ui::menu(ctx, &stats, &mut state, true, &mut actions);
         };
@@ -229,6 +230,50 @@ fn every_tab_is_drawn_and_written() {
             std::fs::write(&path, crate::capture::png(width, height, &rgb)).unwrap();
             eprintln!("written {}", path.display());
         }
+    }
+}
+
+/// The start's curtain covers the whole picture: no pixel is left black, and
+/// the mark and the two lines are drawn in its middle.
+#[test]
+fn the_start_curtain_covers_the_picture() {
+    let Some(host) = crate::host::host() else {
+        eprintln!("skipping the curtain's picture: no D3D12 device");
+        return;
+    };
+    let (width, height) = (1920, 1080);
+    let front = egui::Context::default();
+    ui::apply_style(&front);
+    let loading = ui::Startup {
+        elapsed: 74.0,
+        shaders: (40, 3_820),
+        pipelines_ready: 1_930,
+        making: 1_204,
+        data: 6_400_000_000,
+        data_per_s: 512e6,
+        opacity: 1.0,
+        ..Default::default()
+    };
+    let lines = crate::overlay::orla::curtain_lines(&loading);
+    assert!(lines[0].1.starts_with("3.820 ") && lines[1].1.contains("1.204") && (lines[2].1.starts_with("6,40 GB") || lines[2].1.starts_with("6.40 GB")), "{lines:?}");
+    let mut draw_front = |ctx: &egui::Context| ui::start_curtain(ctx, &loading);
+    let rgb = render(host, (width, height), &mut [(&front, &mut draw_front)]);
+    let at = |x: u32, y: u32| {
+        let i = ((y * width + x) * 3) as usize;
+        [rgb[i], rgb[i + 1], rgb[i + 2]]
+    };
+    for (x, y) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1), (width / 2, 20)] {
+        assert_ne!(at(x, y), [0, 0, 0], "the curtain reaches ({x}, {y})");
+    }
+    let black = rgb.chunks_exact(3).filter(|p| p[0] == 0 && p[1] == 0 && p[2] == 0).count();
+    assert_eq!(black, 0, "no black pixel is left");
+    let lit = (width / 2 - 300..width / 2 + 300).flat_map(|x| (height / 2 - 20..height / 2 + 130).map(move |y| (x, y))).filter(|&(x, y)| at(x, y)[0] > 180).count();
+    assert!(lit > 600, "the loading lines are drawn under the mark: {lit} bright pixels");
+    if let Some(folder) = std::env::var_os("ORLA_OVERLAY_SHOTS").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("overlay-start-curtain.png");
+        std::fs::write(&path, crate::capture::png(width, height, &rgb)).unwrap();
+        eprintln!("written {}", path.display());
     }
 }
 
@@ -264,7 +309,7 @@ fn the_startup_card_is_drawn_and_written() {
         ui::apply_style(&front);
         let mut draw_front = |ctx: &egui::Context| {
             ui::startup_card(ctx, &card);
-            ui::hud(ctx, &ui::Stats { fps: 59.8, frame_ms: 16.7, low1_fps: 48.2, ..Default::default() });
+            ui::hud(ctx, &ui::Stats { fps: 59.8, frame_ms: 16.7, low1_fps: 48.2, ..Default::default() }, PanelMode::Simple);
             ui::shortcut_help(ctx);
         };
         let rgb = render(host, (width, height), &mut [(&front, &mut draw_front)]);
@@ -287,4 +332,48 @@ fn the_startup_card_is_drawn_and_written() {
             eprintln!("written {}", path.display());
         }
     }
+}
+
+/// The FPS panel in both modes sits in the top left corner, the top centre is
+/// empty, and the complete mode is taller.
+#[test]
+fn the_fps_panel_is_drawn_in_both_modes() {
+    let Some(host) = crate::host::host() else {
+        eprintln!("skipping the FPS panel's pictures: no D3D12 device");
+        return;
+    };
+    let folder = std::env::var_os("ORLA_OVERLAY_SHOTS").map(std::path::PathBuf::from);
+    let stats = ui::Stats {
+        generation: Some(ui::Generation { presented_fps: 61.8, real_fps: 31.4, measured: true, share: 1.0, hudless: 1.0 }),
+        ..ui::tests::sample_stats()
+    };
+    let (width, height) = (1920u32, 1080u32);
+    let mut lowest = Vec::new();
+    for (mode, name) in [(PanelMode::Simple, "simple"), (PanelMode::Complete, "complete")] {
+        let back = egui::Context::default();
+        let front = egui::Context::default();
+        ui::apply_style(&front);
+        let mut draw_back = |ctx: &egui::Context| backdrop(ctx);
+        let mut draw_front = |ctx: &egui::Context| ui::hud(ctx, &stats, mode);
+        let rgb = render(host, (width, height), &mut [(&back, &mut draw_back), (&front, &mut draw_front)]);
+        let at = |x: u32, y: u32| {
+            let i = ((y * width + x) * 3) as usize;
+            [rgb[i], rgb[i + 1], rgb[i + 2]]
+        };
+        let bright = |x: u32, y: u32| at(x, y)[0] > 180;
+        let corner: Vec<(u32, u32)> = (22..420).flat_map(|x| (22..90).map(move |y| (x, y))).filter(|&(x, y)| bright(x, y)).collect();
+        assert!(corner.len() > 200, "{name}: the panel is in the top left corner: {} bright pixels", corner.len());
+        let centre = (800..1120).flat_map(|x| (0..90).map(move |y| (x, y))).filter(|&(x, y)| bright(x, y)).count();
+        assert_eq!(centre, 0, "{name}: the top centre is empty");
+        assert_eq!(at(10, 10), at(1909, 10), "{name}: the corners away from the panel are the backdrop's");
+        let bottom = (22..420).rev().find(|&y| (22..420).any(|x| bright(x, y))).unwrap_or(0);
+        lowest.push(bottom);
+        if let Some(folder) = &folder {
+            std::fs::create_dir_all(folder).unwrap();
+            let path = folder.join(format!("overlay-panel-{name}.png"));
+            std::fs::write(&path, crate::capture::png(width, height, &rgb)).unwrap();
+            eprintln!("written {}", path.display());
+        }
+    }
+    assert!(lowest[1] > lowest[0] + 60, "the complete panel is taller: {lowest:?}");
 }

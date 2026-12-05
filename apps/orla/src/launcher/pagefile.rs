@@ -266,6 +266,158 @@ fn read_paging_files_registry() -> Vec<String> {
     out
 }
 
+/// Commit a long session should find left when it starts, in MiB. Measured on 2026-12-05 (64 GB of RAM, 11 GB of page file in use): after about 15 minutes the game and the engine had taken about 43 GB more than the PC held with the game closed, still rising, when the engine's commit valve engaged at its floor of 4 GiB left. 43 GB and that floor, rounded up.
+pub(super) const LONG_SESSION_COMMIT_MB: u64 = 49_152;
+/// A configured page file this far above the one in use waits for a restart.
+const PENDING_SLACK_MB: u64 = 1_024;
+const MIB: u64 = 1024 * 1024;
+
+/// What Windows can still commit, and what the page file settings say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CommitRoom {
+    /// Commit limit (`ullTotalPageFile`) in MiB; 0 when it could not be read.
+    pub(super) limit_mb: u64,
+    /// Commit still available (`ullAvailPageFile`) in MiB.
+    pub(super) available_mb: u64,
+    /// Page file in use (`ullTotalPageFile - ullTotalPhys`) in MiB.
+    pub(super) pagefile_mb: u64,
+    /// Sum of the initial sizes in `PagingFiles` in MiB; 0 for none or Windows-sized.
+    pub(super) configured_initial_mb: u64,
+    /// Sum of the maximum sizes in `PagingFiles` in MiB; 0 for none or Windows-sized.
+    pub(super) configured_max_mb: u64,
+    /// Windows sizes at least one page file.
+    pub(super) managed: bool,
+    /// Free space in MiB on the drive of the Windows-sized page file; 0 when none is.
+    pub(super) free_mb: u64,
+}
+
+/// What to tell the player about the commit left for a long session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitAdvice {
+    /// Enough commit is left for a long session.
+    Enough,
+    /// The limit could not be read.
+    Unknown,
+    /// A larger page file is configured but waits for a restart.
+    Restart,
+    /// The page file is too small and cannot grow enough: make it larger.
+    Enlarge,
+    /// The page file is already at the recommended size: other programs hold the commit.
+    Busy,
+    /// Windows sizes the page file but its drive is short of free space.
+    FreeDisk,
+    /// Windows can still grow the page file far enough.
+    Grows,
+}
+
+impl CommitAdvice {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Enough => "enough",
+            Self::Unknown => "unknown",
+            Self::Restart => "restart",
+            Self::Enlarge => "enlarge",
+            Self::Busy => "busy",
+            Self::FreeDisk => "free_disk",
+            Self::Grows => "grows",
+        }
+    }
+}
+
+/// Decides the advice for `room`; the rule is checked in this order.
+pub(super) fn commit_advice(room: &CommitRoom) -> CommitAdvice {
+    if room.limit_mb == 0 {
+        return CommitAdvice::Unknown;
+    }
+    if room.available_mb >= LONG_SESSION_COMMIT_MB {
+        return CommitAdvice::Enough;
+    }
+    if room.configured_initial_mb > room.pagefile_mb.saturating_add(PENDING_SLACK_MB) {
+        return CommitAdvice::Restart;
+    }
+    let growth = if room.managed {
+        room.free_mb.saturating_sub(DISK_HEADROOM_MB)
+    } else {
+        room.configured_max_mb.saturating_sub(room.pagefile_mb)
+    };
+    if room.available_mb.saturating_add(growth) >= LONG_SESSION_COMMIT_MB {
+        CommitAdvice::Grows
+    } else if room.managed {
+        CommitAdvice::FreeDisk
+    } else if room.configured_max_mb >= TARGET_MAX_MB {
+        CommitAdvice::Busy
+    } else {
+        CommitAdvice::Enlarge
+    }
+}
+
+/// Commit limit, commit still available and page file in use, all in MiB.
+fn query_commit_mb() -> Option<(u64, u64, u64)> {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `dwLength` is initialized to the exact struct size.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        return None;
+    }
+    Some((
+        status.ullTotalPageFile / MIB,
+        status.ullAvailPageFile / MIB,
+        status.ullTotalPageFile.saturating_sub(status.ullTotalPhys) / MIB,
+    ))
+}
+
+/// Drive (like `"D:"`) of the first Windows-sized page file entry, if any.
+fn managed_drive(entries: &[String], system: &str) -> Option<String> {
+    let entry = entries
+        .iter()
+        .map(|e| e.trim())
+        .find(|e| !e.is_empty() && parse_paging_files(&[(*e).to_owned()]).2)?;
+    if entry.starts_with("?:") {
+        return Some(system.to_owned());
+    }
+    let bytes = entry.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some(entry[..2].to_ascii_uppercase());
+    }
+    None
+}
+
+/// Reads the commit state and the page file settings; nothing is changed.
+pub(super) fn commit_room() -> CommitRoom {
+    let (limit_mb, available_mb, pagefile_mb) = query_commit_mb().unwrap_or((0, 0, 0));
+    let entries = read_paging_files_registry();
+    let (configured_initial_mb, configured_max_mb, managed) = parse_paging_files(&entries);
+    let free_mb = managed_drive(&entries, &system_drive()).map_or(0, |drive| query_free_disk_mb(&drive));
+    CommitRoom {
+        limit_mb,
+        available_mb,
+        pagefile_mb,
+        configured_initial_mb,
+        configured_max_mb,
+        managed,
+        free_mb,
+    }
+}
+
+/// The line Aurora reads from the supervisor's output (design/launcher-concepts/engine.js, commitLine).
+pub(super) fn commit_line(room: &CommitRoom) -> String {
+    format!(
+        "ORLA_COMMIT advice={} limit_mb={} available_mb={} pagefile_mb={} configured_mb={} configured_max_mb={} managed={} free_mb={} need_mb={}",
+        commit_advice(room).name(),
+        room.limit_mb,
+        room.available_mb,
+        room.pagefile_mb,
+        room.configured_initial_mb,
+        room.configured_max_mb,
+        u8::from(room.managed),
+        room.free_mb,
+        LONG_SESSION_COMMIT_MB
+    )
+}
+
 /// Builds the elevated PowerShell script that disables automatic pagefile
 /// management and configures `<drive>\pagefile.sys` to `init_mb..max_mb`,
 /// preserving any custom pagefiles already configured on other drives.
@@ -599,5 +751,154 @@ mod tests {
         assert_eq!(decode_paging_files_value(REG_SZ, &odd), vec![r"?:\pagefile.sys"]);
         assert!(decode_paging_files_value(REG_SZ, &[0x41]).is_empty());
         assert!(decode_paging_files_value(REG_DWORD, &sys_managed).is_empty());
+    }
+
+    // The 2026-12-05 session: 64 GB of RAM, C:\pagefile.sys set to 32768-49152 MB but 11264 MB in use until a restart.
+    fn measured() -> CommitRoom {
+        CommitRoom {
+            limit_mb: 76_725,
+            available_mb: 46_088,
+            pagefile_mb: 11_264,
+            configured_initial_mb: 32_768,
+            configured_max_mb: 49_152,
+            managed: false,
+            free_mb: 0,
+        }
+    }
+
+    #[test]
+    fn commit_advice_for_the_measured_session_is_a_restart() {
+        assert_eq!(commit_advice(&measured()), CommitAdvice::Restart);
+    }
+
+    #[test]
+    fn commit_advice_for_a_small_fixed_page_file_is_to_enlarge() {
+        let fixed = CommitRoom { configured_initial_mb: 11_264, configured_max_mb: 11_264, ..measured() };
+        assert_eq!(commit_advice(&fixed), CommitAdvice::Enlarge);
+        let none = CommitRoom {
+            limit_mb: 65_461,
+            available_mb: 34_000,
+            pagefile_mb: 0,
+            configured_initial_mb: 0,
+            configured_max_mb: 0,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&none), CommitAdvice::Enlarge);
+        let just_short = CommitRoom { available_mb: LONG_SESSION_COMMIT_MB - 1, ..fixed };
+        assert_eq!(commit_advice(&just_short), CommitAdvice::Enlarge);
+    }
+
+    #[test]
+    fn commit_advice_for_a_page_file_already_at_the_target_is_busy() {
+        let grown = CommitRoom {
+            available_mb: 45_000,
+            pagefile_mb: TARGET_MAX_MB,
+            configured_initial_mb: TARGET_INITIAL_MB,
+            configured_max_mb: TARGET_MAX_MB,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&grown), CommitAdvice::Busy);
+        let larger = CommitRoom { configured_max_mb: TARGET_MAX_MB + 1, ..grown };
+        assert_eq!(commit_advice(&larger), CommitAdvice::Busy);
+        let below = CommitRoom { configured_max_mb: TARGET_MAX_MB - 1, pagefile_mb: TARGET_MAX_MB - 1, ..grown };
+        assert_eq!(commit_advice(&below), CommitAdvice::Enlarge);
+        let enough = CommitRoom { available_mb: LONG_SESSION_COMMIT_MB, ..grown };
+        assert_eq!(commit_advice(&enough), CommitAdvice::Enough);
+        let restart = CommitRoom { configured_initial_mb: TARGET_MAX_MB + 10_000, ..grown };
+        assert_eq!(commit_advice(&restart), CommitAdvice::Restart);
+    }
+
+    #[test]
+    fn commit_advice_is_quiet_with_enough_left_or_nothing_read() {
+        let restarted = CommitRoom { limit_mb: 98_229, available_mb: 67_592, pagefile_mb: 32_768, ..measured() };
+        assert_eq!(commit_advice(&restarted), CommitAdvice::Enough);
+        let exact = CommitRoom {
+            available_mb: LONG_SESSION_COMMIT_MB,
+            configured_initial_mb: 11_264,
+            configured_max_mb: 11_264,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&exact), CommitAdvice::Enough);
+        let unread = CommitRoom { limit_mb: 0, available_mb: 0, ..measured() };
+        assert_eq!(commit_advice(&unread), CommitAdvice::Unknown);
+    }
+
+    #[test]
+    fn commit_advice_trusts_a_page_file_windows_can_grow() {
+        let managed = CommitRoom {
+            configured_initial_mb: 0,
+            configured_max_mb: 0,
+            managed: true,
+            available_mb: 30_000,
+            free_mb: 200_000,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&managed), CommitAdvice::Grows);
+        let ranged = CommitRoom {
+            pagefile_mb: 4_096,
+            configured_initial_mb: 4_096,
+            configured_max_mb: 49_152,
+            available_mb: 30_000,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&ranged), CommitAdvice::Grows);
+    }
+
+    #[test]
+    fn commit_advice_asks_for_disk_room_when_a_managed_page_file_cannot_grow_enough() {
+        // 30000 + 20000 - 8192 = 41808 < 49152
+        let tight = CommitRoom {
+            configured_initial_mb: 0,
+            configured_max_mb: 0,
+            managed: true,
+            available_mb: 30_000,
+            free_mb: 20_000,
+            ..measured()
+        };
+        assert_eq!(commit_advice(&tight), CommitAdvice::FreeDisk);
+    }
+
+    #[test]
+    fn managed_drive_follows_the_registry_entry() {
+        let entries = |list: &[&str]| list.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>();
+        assert_eq!(managed_drive(&entries(&[r"?:\pagefile.sys"]), "C:"), Some("C:".to_owned()));
+        assert_eq!(managed_drive(&entries(&[r"d:\pagefile.sys 0 0"]), "C:"), Some("D:".to_owned()));
+        assert_eq!(managed_drive(&entries(&[r"C:\pagefile.sys 32768 49152"]), "C:"), None);
+        assert_eq!(
+            managed_drive(&entries(&[r"C:\pagefile.sys 16384 16384", r"E:\pagefile.sys"]), "C:"),
+            Some("E:".to_owned())
+        );
+        assert_eq!(managed_drive(&[], "C:"), None);
+    }
+
+    #[test]
+    fn commit_line_is_the_one_aurora_reads() {
+        assert_eq!(
+            commit_line(&measured()),
+            "ORLA_COMMIT advice=restart limit_mb=76725 available_mb=46088 pagefile_mb=11264 configured_mb=32768 configured_max_mb=49152 managed=0 free_mb=0 need_mb=49152"
+        );
+    }
+
+    #[test]
+    fn busy_advice_is_written_on_the_line_aurora_reads() {
+        let busy = CommitRoom {
+            available_mb: 45_000,
+            pagefile_mb: TARGET_MAX_MB,
+            configured_initial_mb: TARGET_INITIAL_MB,
+            configured_max_mb: TARGET_MAX_MB,
+            ..measured()
+        };
+        assert_eq!(
+            commit_line(&busy),
+            "ORLA_COMMIT advice=busy limit_mb=76725 available_mb=45000 pagefile_mb=49152 configured_mb=32768 configured_max_mb=49152 managed=0 free_mb=0 need_mb=49152"
+        );
+    }
+
+    #[test]
+    fn live_commit_room_reads_the_limit() {
+        let room = commit_room();
+        assert!(room.limit_mb > 0);
+        assert!(room.available_mb <= room.limit_mb);
+        assert!(commit_line(&room).starts_with("ORLA_COMMIT advice="));
     }
 }

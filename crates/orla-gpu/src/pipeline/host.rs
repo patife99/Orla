@@ -372,8 +372,8 @@ pub(crate) struct Input {
 }
 
 /// The console's own primitive topology types.
-const RECTANGLES: i32 = 19;
-const QUADS: i32 = 32;
+pub(super) const RECTANGLES: i32 = 19;
+pub(super) const QUADS: i32 = 32;
 
 /// Whether the title's root SRVs are bound as one-view tables of the
 /// buffer's host copy, whose reads past its end return zeros, rather than

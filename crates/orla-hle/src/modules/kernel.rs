@@ -408,14 +408,111 @@ pub extern "C" fn __p___argv() -> *mut *mut *mut c_char {
     argv().list.get()
 }
 
-/// The title's thread priorities, but for the lowest two, which become
-/// "below normal". Six of the title's threads run at "idle", the streaming
-/// pager's among them; on the console they have what the rest of the title
-/// leaves of its cores. A PC's processors are also wanted by other programs
-/// Passes thread priority requests straight through to the host OS.
+/// The title's thread priorities, passed to the system as asked. With
+/// `ORLA_TITLE_PRIORITY_MAX` (`-1`, `0` or `1`; off by default) a request
+/// above it, up to "highest", is held at it; "time critical" and the
+/// background modes pass as asked. Each thread's request is said once for
+/// each value it asks ([`note_priority`]).
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let held = held_at(priority, priority_cap());
+    note_priority(thread, priority, held);
     // SAFETY: the title passes a thread handle.
-    unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
+    unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, held) }
+}
+
+/// "highest", the top of the normal priorities.
+const HIGHEST: i32 = 2;
+
+/// `ORLA_TITLE_PRIORITY_MAX`, read once ([`parse_cap`]); said once.
+fn priority_cap() -> Option<i32> {
+    static CAP: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| match parse_cap(std::env::var("ORLA_TITLE_PRIORITY_MAX").ok().as_deref()) {
+        Ok(Some(cap)) => {
+            tracing::info!(cap, "ORLA_TITLE_PRIORITY_MAX: the title's thread priorities above it held at it (time critical and background modes as asked)");
+            Some(cap)
+        }
+        Ok(None) => None,
+        Err(value) => {
+            tracing::warn!(value, "ORLA_TITLE_PRIORITY_MAX takes -1, 0 or 1: the title's priorities pass as asked");
+            None
+        }
+    })
+}
+
+/// The cap a value of the switch names: `-1`, `0` or `1` (spaces trimmed);
+/// unset or empty, none; anything else, the value back as the error.
+fn parse_cap(value: Option<&str>) -> Result<Option<i32>, String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v @ ("-1" | "0" | "1")) => Ok(v.parse().ok()),
+        Some(v) => Err(v.to_owned()),
+    }
+}
+
+/// The priority a request of `asked` is given: `cap` when asked is above it
+/// and at most [`HIGHEST`]; otherwise as asked.
+fn held_at(asked: i32, cap: Option<i32>) -> i32 {
+    match cap {
+        Some(cap) if asked > cap && asked <= HIGHEST => cap,
+        _ => asked,
+    }
+}
+
+/// Pairs of thread and priority already said, without a lock: 256 slots,
+/// probed from the pair's hash; once full, nothing more is said.
+struct Seen([std::sync::atomic::AtomicU64; 256]);
+
+const SEEN_EMPTY: u64 = u64::MAX;
+
+impl Seen {
+    const fn new() -> Seen {
+        Seen([const { std::sync::atomic::AtomicU64::new(SEEN_EMPTY) }; 256])
+    }
+
+    /// True the first time `(thread, priority)` is given.
+    fn first(&self, thread: u32, priority: i32) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let key = u64::from(thread) << 32 | u64::from(priority as u32);
+        let start = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+        for i in 0..self.0.len() {
+            let slot = &self.0[(start + i) % self.0.len()];
+            let mut held = slot.load(Relaxed);
+            if held == SEEN_EMPTY {
+                match slot.compare_exchange(SEEN_EMPTY, key, Relaxed, Relaxed) {
+                    Ok(_) => return true,
+                    Err(now) => held = now,
+                }
+            }
+            if held == key {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+static PRIORITY_SEEN: Seen = Seen::new();
+
+/// Says the priority a thread of the title asked for, once for each thread and value.
+fn note_priority(thread: *mut c_void, asked: i32, held: i32) {
+    let id = thread_id_of(thread);
+    if PRIORITY_SEEN.first(id, asked) {
+        let name = crate::title_pump::thread_name(id);
+        tracing::info!(thread = id, name, asked, held, "title thread priority asked (once per thread and value; ORLA_TITLE_PRIORITY_MAX caps it)");
+    }
+}
+
+/// The id of the thread behind the title's handle (no system call for its own pseudo-handle).
+fn thread_id_of(thread: *mut c_void) -> u32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadId};
+    // SAFETY: plain queries; a handle that is not a thread gives 0.
+    unsafe {
+        if thread == GetCurrentThread() as *mut c_void {
+            GetCurrentThreadId()
+        } else {
+            GetThreadId(thread as _)
+        }
+    }
 }
 
 /// The title names the console's processors a thread runs on: noted, and the
@@ -706,7 +803,7 @@ mod host {
 mod tests {
     use super::*;
 
-    /// Thread priority requests pass straight through to Windows.
+    /// Without ORLA_TITLE_PRIORITY_MAX, thread priority requests pass straight through to Windows.
     #[test]
     fn thread_priority_passes_through() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
@@ -719,6 +816,49 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn the_priority_cap_takes_minus_one_zero_or_one() {
+        assert_eq!(parse_cap(None), Ok(None));
+        assert_eq!(parse_cap(Some("")), Ok(None));
+        assert_eq!(parse_cap(Some(" -1 ")), Ok(Some(-1)));
+        assert_eq!(parse_cap(Some("0")), Ok(Some(0)));
+        assert_eq!(parse_cap(Some("1")), Ok(Some(1)));
+        for bad in ["2", "-2", "15", "high", "1.5"] {
+            assert!(parse_cap(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_request_above_the_cap_is_held_at_it() {
+        assert_eq!(held_at(2, Some(0)), 0);
+        assert_eq!(held_at(1, Some(-1)), -1);
+        assert_eq!(held_at(0, Some(-1)), -1);
+        assert_eq!(held_at(2, Some(1)), 1);
+        assert_eq!(held_at(-2, Some(0)), -2);
+        assert_eq!(held_at(-15, Some(-1)), -15);
+        assert_eq!(held_at(15, Some(-1)), 15);
+        assert_eq!(held_at(0x10000, Some(0)), 0x10000);
+        assert_eq!(held_at(0x20000, Some(0)), 0x20000);
+        assert_eq!(held_at(2, None), 2);
+    }
+
+    #[test]
+    fn each_thread_and_value_is_said_once() {
+        let seen = Seen::new();
+        assert!(seen.first(7, 1));
+        assert!(!seen.first(7, 1));
+        assert!(seen.first(7, 2));
+        assert!(seen.first(8, 1));
+        assert!(seen.first(9, -15));
+        assert!(!seen.first(9, -15));
+        let full = Seen::new();
+        for i in 0..256 {
+            assert!(full.first(1000 + i, 0), "pair {i}");
+        }
+        assert!(!full.first(5000, 0), "a full table says nothing");
+        assert!(!full.first(1000, 0), "a known pair stays known");
     }
 
     #[test]

@@ -94,6 +94,9 @@
 
 pub(crate) use orla_dxil::bitcode;
 mod container;
+mod counted;
+#[cfg(test)]
+mod counted_tests;
 #[cfg(all(test, windows))]
 mod cube_array_tests;
 #[cfg(all(test, windows))]
@@ -139,6 +142,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
 pub use lower::{PixelMask, with_pixel_mask};
+pub use counted::{COUNTED_MOST_PASSES, COUNTED_REVISION, LiteralLoops, counted_loops, with_literal_loops};
 pub use shader::{USER_PIXEL_MASK, quad_pixels, quad_place};
 
 /// Output row used for SV_Position by the stage preceding a masked pixel shader.
@@ -437,8 +441,18 @@ pub fn native_fp16() -> bool {
 /// Whether to allow Wave32 relaxation on wave64 compute shaders that never
 /// cross 32-lane halves and use no cross-wave LDS (`ORLA_WAVE32_RELAX=1`).
 pub fn wave32_relax() -> bool {
+    #[cfg(all(test, windows))]
+    if let Some(on) = TEST_WAVE32_RELAX.get() {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("ORLA_WAVE32_RELAX").is_some_and(|v| v == "1"))
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// The switch for one test thread, over the environment.
+    pub(crate) static TEST_WAVE32_RELAX: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `ORLA_SHADER_OPT`'s value; every pass when it is unset or

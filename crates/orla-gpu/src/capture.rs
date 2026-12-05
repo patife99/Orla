@@ -367,6 +367,7 @@ fn dump_on() -> bool {
 }
 
 /// Notes a title texture the frame being built renders to or writes.
+#[cfg(feature = "diagnostics")]
 pub(crate) fn note_target(resource: crate::object::This) {
     if resource.is_null() || !dump_on() || !listed(crate::queue::presented() + 1) {
         return;
@@ -923,9 +924,39 @@ pub(crate) fn ask_shot() {
     SHOT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether a picture is asked for and not taken yet.
-pub(crate) fn shot_asked() -> bool {
-    SHOT.load(std::sync::atomic::Ordering::Relaxed)
+/// Takes the request for a picture: true once per [`ask_shot`], so a picture
+/// that cannot be made is not asked for again at every present.
+pub(crate) fn take_shot() -> bool {
+    SHOT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The commit a picture needs left over: its read-back buffer (about 33 MB
+/// at 4K) and its RGB copy (about 25 MB) are made at once, and the game keeps
+/// running with what is left.
+const SHOT_ROOM: u64 = 512 << 20;
+
+/// A picture is refused only when the commit left (`left`, bytes, None while
+/// it is not known) is under [`SHOT_ROOM`]: a buffer that size could fail.
+pub(crate) fn shot_blocked(left: Option<u64>) -> bool {
+    left.is_some_and(|left| left < SHOT_ROOM)
+}
+
+/// The request for a picture at a present: taken, and dropped with a log line
+/// when the commit left is under [`SHOT_ROOM`].
+pub(crate) fn take_shot_now() -> bool {
+    if !take_shot() {
+        return false;
+    }
+    let left = crate::commit::on().then(crate::commit::headroom).flatten();
+    if shot_blocked(left) {
+        tracing::warn!(
+            left_mb = left.map_or(0, |b| b >> 20),
+            "picture not taken (F9): less than {} MB of memory left to commit",
+            SHOT_ROOM >> 20
+        );
+        return false;
+    }
+    true
 }
 
 /// The rows of a picture as 8-bit RGB, one after another, with no padding.
@@ -945,10 +976,10 @@ fn rgb_rows(width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) -> V
 }
 
 /// Saves the frame read back for a picture ([`ask_shot`]) as a PNG of its
-/// full size in `screenshots` of Orla's folder. The file is written by a
-/// thread of its own: the frame that took the picture waits only for the copy.
+/// full size in `screenshots` of Orla's folder. The rows are read, turned into
+/// RGB and written by a thread of its own: the frame that took the picture
+/// waits only for the copy.
 pub(crate) fn save_shot(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) {
-    SHOT.store(false, std::sync::atomic::Ordering::Relaxed);
     let f = footprint.Footprint;
     let bgra = match f.Format {
         DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
@@ -958,21 +989,11 @@ pub(crate) fn save_shot(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRES
             return;
         }
     };
-    let mut data = std::ptr::null_mut();
-    // SAFETY: the copy finished (the submission was waited for); the mapping
-    // spans the footprint's rows.
-    let rgb = unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
-            return;
-        }
-        let len = f.RowPitch as usize * f.Height as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        let rgb = rgb_rows(f.Width, f.Height, f.RowPitch as usize, bgra, rows);
-        buffer.Unmap(0, None);
-        rgb
-    };
     let (width, height) = (f.Width, f.Height);
+    let (buffer, footprint) = (buffer.clone(), *footprint);
     let spawned = std::thread::Builder::new().name("orla-picture".into()).spawn(move || {
+        let Some(rgb) = read_rgb(&buffer, &footprint, bgra) else { return };
+        drop(buffer);
         let Ok(home) = orla_core::config::user_root() else { return };
         let folder = home.join("screenshots");
         if let Err(e) = std::fs::create_dir_all(&folder) {
@@ -993,9 +1014,49 @@ pub(crate) fn save_shot(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRES
     }
 }
 
+/// Maps the read-back buffer of a finished copy and turns its rows into RGB.
+fn read_rgb(
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    bgra: bool,
+) -> Option<Vec<u8>> {
+    let f = footprint.Footprint;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copy finished (the submission was waited for); the mapping
+    // spans the footprint's rows.
+    unsafe {
+        if let Err(e) = buffer.Map(0, None, Some(&mut data)) {
+            tracing::warn!(error = %e, "picture not saved: the read-back buffer could not be mapped");
+            return None;
+        }
+        let len = f.RowPitch as usize * f.Height as usize;
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+        let rgb = rgb_rows(f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        buffer.Unmap(0, None);
+        Some(rgb)
+    }
+}
+
 #[cfg(test)]
 mod picture_tests {
-    use super::rgb_rows;
+    use super::{SHOT_ROOM, ask_shot, rgb_rows, shot_blocked, take_shot};
+
+    #[test]
+    fn a_request_is_taken_once_and_not_left_behind() {
+        ask_shot();
+        assert!(take_shot());
+        assert!(!take_shot(), "a taken request must not stay set");
+    }
+
+    #[test]
+    fn a_picture_waits_for_room_when_commit_is_short() {
+        assert!(!shot_blocked(None));
+        assert!(!shot_blocked(Some(u64::MAX)));
+        assert!(!shot_blocked(Some(4 << 30)), "4 GB left is room for a 60 MB picture");
+        assert!(!shot_blocked(Some(SHOT_ROOM)));
+        assert!(shot_blocked(Some(SHOT_ROOM - 1)));
+        assert!(shot_blocked(Some(0)));
+    }
 
     #[test]
     fn rows_lose_their_padding_and_blue_first_pixels_are_turned() {

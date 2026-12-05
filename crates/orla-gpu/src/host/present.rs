@@ -215,9 +215,10 @@ impl Meter {
             });
             let present_ms = PRESENT_US.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames;
             let (idle_ms, thin_ms) = crate::queue::behind_stood_ms(frames, !stats);
+            let grown = grown_since(&PREPARING, &PREPARING_LINE_SEEN);
             let [copy_ms, copy_mb, texture_ms, texture_mb] = [0, 1, 2, 3].map(|i| {
                 let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
-                PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
+                grown[i] as f64 / scale / frames
             });
             let [back_ms, back_mb] = [0, 1].map(|i| {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
@@ -240,6 +241,7 @@ impl Meter {
                 tracing::info!(
                     "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note}"
                 );
+                crate::slotfree::line();
             }
             if !stats {
                 let _ = (copy_ms, copy_mb, texture_ms, texture_mb, back_mb, &samples);
@@ -272,7 +274,8 @@ impl Meter {
                 target: orla_core::logging::STATS_TARGET,
                 "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
             );
-            crate::shadow::exact_line(frames);
+        crate::shadow::exact_line(frames);
+        crate::descriptor::host::view_cache_line(frames);
             crate::descriptor::sync_line(frames);
             late_line(frames);
             crate::queue::behind_line(frames);
@@ -282,6 +285,8 @@ impl Meter {
             joints::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
+            #[cfg(feature = "diagnostics")]
+            crate::indirect_time::line(frames);
             crate::shadow::back_line(frames);
             crate::shadow::kinds_line(frames);
             #[cfg(feature = "diagnostics")]
@@ -731,12 +736,11 @@ impl Host {
             // Sent ahead ([`late_free_present`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
-            #[cfg(feature = "diagnostics")]
-            let shot = crate::capture::shot_asked();
+            let shot = crate::capture::take_shot_now();
             #[cfg(feature = "diagnostics")]
             let read_now = shot || crate::capture::wanted(frame) || crate::capture::listed(frame);
             #[cfg(not(feature = "diagnostics"))]
-            let read_now = false;
+            let read_now = shot;
             let slot = if late_free_present() && !read_now {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
@@ -780,6 +784,9 @@ impl Host {
                         drop(back);
                         drop(presenter);
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
+                        if shot {
+                            crate::capture::ask_shot();
+                        }
                         return self.present_planes(texture, state_u32, None, frame);
                     }
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -985,7 +992,6 @@ impl Host {
             // A picture (F9): the buffer as it is presented, after the overlay
             // was drawn onto it. (With frames generated the overlay is laid
             // over by the generator, on a texture of its own: not in it.)
-            #[cfg(feature = "diagnostics")]
             let picture = if shot {
                 list.ResourceBarrier(&[transition(
                     &back,
@@ -993,6 +999,9 @@ impl Host {
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
                 )]);
                 let taken = crate::capture::read_back(&self.device, list, &back);
+                if taken.is_none() {
+                    tracing::warn!("picture not saved (F9): the read-back buffer could not be made");
+                }
                 list.ResourceBarrier(&[transition(
                     &back,
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -1048,7 +1057,6 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
-            #[cfg(feature = "diagnostics")]
             if let Some((buffer, footprint)) = picture {
                 crate::capture::save_shot(&buffer, &footprint);
             }

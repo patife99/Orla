@@ -84,8 +84,8 @@ pub(super) const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 pub(super) const SCRATCH_FIRST: u64 = 256 << 10;
-pub(super) const SPARE_MOST: u64 = 32 << 20;
-pub(super) const SPARE_KEPT: u64 = 64 << 20;
+pub(super) const SPARE_MOST: u64 = 64 << 20;
+pub(super) const SPARE_KEPT: u64 = 256 << 20;
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it
 /// first needs one, a small one first, and gives all of them back when it
@@ -144,6 +144,7 @@ pub(super) fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         return Some(chunk);
     }
     let (buffer, data) = host.upload_buffer(size)?;
+    crate::commit::note(crate::commit::Churn::ChunkMade, 1);
     name(&buffer, || "list scratch".into());
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
@@ -161,12 +162,16 @@ pub(super) fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         return;
     }
     let mut freed = Vec::new();
+    // What goes past the low line's cap but would have been kept over it.
+    let mut past_low = 0u64;
+    let low = crate::commit::low();
+    let limited = crate::residency::limited_host_ram();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
                 // (Under the commit's low line, `crate::commit`, the fewer.)
-                let keep = keep_freed() && !crate::residency::limited_host_ram() && !crate::commit::low();
+                let keep = keep_freed() && !limited && !low;
                 let limit = if keep { SPARE_KEPT } else { SPARE_MOST };
                 spare.give(chunk, size, limit)
             } else {
@@ -178,6 +183,9 @@ pub(super) fn give_chunks(chunks: Vec<(Chunk, u64)>) {
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
                 }
                 Some(chunk) => {
+                    if scratch_pool() && low && keep_freed() && !limited && spare.bytes + size <= SPARE_KEPT {
+                        past_low += 1;
+                    }
                     ALIVE[1].fetch_sub(1, Ordering::Relaxed);
                     ALIVE[2].fetch_sub(size, Ordering::Relaxed);
                     freed.push(chunk);
@@ -185,6 +193,7 @@ pub(super) fn give_chunks(chunks: Vec<(Chunk, u64)>) {
             }
         }
     }
+    crate::commit::note(crate::commit::Churn::ChunkPastLow, past_low);
     // Freed outside the lock.
     drop(freed);
 }
@@ -229,8 +238,8 @@ pub(super) fn trim_spare_chunks() {
 pub(super) static SHARED_RESIDENT_SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 pub(super) const SHARED_SPARE_MIN_BUCKET: u64 = 64 << 10;
 pub(super) const SHARED_SPARE_MAX_ONE: u64 = 8 << 20;
-pub(super) const SHARED_SPARE_MOST: u64 = 32 << 20;
-pub(super) const SHARED_SPARE_MOST_LIMITED: u64 = 16 << 20;
+pub(super) const SHARED_SPARE_MOST: u64 = 128 << 20;
+pub(super) const SHARED_SPARE_MOST_LIMITED: u64 = 64 << 20;
 
 pub(super) fn shared_spare_limit(limited: bool) -> u64 {
     if limited { SHARED_SPARE_MOST_LIMITED } else { SHARED_SPARE_MOST }
@@ -256,12 +265,19 @@ pub(crate) fn take_shared_buffer(host: &Host, size: u64, zero: bool) -> Option<(
         }
         return Some((chunk.buffer, data));
     }
+    if alloc <= SHARED_SPARE_MAX_ONE {
+        crate::commit::note(crate::commit::Churn::SharedMade, 1);
+    }
     host.shared_buffer(alloc)
 }
 
 pub(crate) fn give_shared_buffer(buffer: ID3D12Resource, data: *mut u8, size: u64) {
     let alloc = shared_bucket_for(size, orla_shader::emit::nvidia_mode());
-    if alloc == 0 || alloc > SHARED_SPARE_MAX_ONE || crate::residency::pressured() || crate::commit::low() {
+    if alloc == 0 || alloc > SHARED_SPARE_MAX_ONE || crate::residency::pressured() {
+        return;
+    }
+    if crate::commit::low() {
+        crate::commit::note(crate::commit::Churn::SharedRefusedLow, 1);
         return;
     }
     let limit = shared_spare_limit(crate::residency::limited_host_ram());
@@ -275,8 +291,8 @@ pub(crate) fn give_shared_buffer(buffer: ID3D12Resource, data: *mut u8, size: u6
 /// (`Host::later_shared_buffer`).
 pub(super) static LIST_UPLOAD_SPARE: [Mutex<Spare<Chunk>>; 2] = [Mutex::new(Spare::new()), Mutex::new(Spare::new())];
 pub(super) const LIST_UPLOAD_MAX_ONE: u64 = 4 << 20;
-pub(super) const LIST_UPLOAD_MOST: u64 = 16 << 20;
-pub(super) const LIST_UPLOAD_MOST_LIMITED: u64 = 8 << 20;
+pub(super) const LIST_UPLOAD_MOST: u64 = 64 << 20;
+pub(super) const LIST_UPLOAD_MOST_LIMITED: u64 = 32 << 20;
 
 pub(super) fn list_upload_limit(limited: bool) -> u64 {
     if limited { LIST_UPLOAD_MOST_LIMITED } else { LIST_UPLOAD_MOST }
@@ -292,6 +308,7 @@ pub(super) fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<(
         {
             return Some((chunk.buffer, chunk.data as *mut u8, alloc, true));
         }
+        crate::commit::note(crate::commit::Churn::UploadMade, 1);
         let (buffer, data) = if shared {
             host.later_shared_buffer(alloc)?
         } else {
@@ -311,8 +328,11 @@ pub(super) fn give_list_uploads(uploads: &mut Vec<HeldUpload>) {
     if uploads.is_empty() {
         return;
     }
-    let can_keep = !crate::residency::pressured() && !crate::commit::low();
+    let low = crate::commit::low();
+    let pressured = crate::residency::pressured();
+    let can_keep = !pressured && !low;
     let limit = list_upload_limit(crate::residency::limited_host_ram());
+    let mut refused = 0u64;
     let mut freed: Vec<ID3D12Resource> = Vec::new();
     let mut by_kind: [Vec<(Chunk, u64)>; 2] = [Vec::new(), Vec::new()];
     for u in uploads.drain(..) {
@@ -323,9 +343,13 @@ pub(super) fn give_list_uploads(uploads: &mut Vec<HeldUpload>) {
         {
             by_kind[usize::from(shared)].push((Chunk { buffer: u.buffer, data: u.data }, u.size));
         } else {
+            if low && !pressured && u.pool.is_some() && u.size <= LIST_UPLOAD_MAX_ONE {
+                refused += 1;
+            }
             freed.push(u.buffer);
         }
     }
+    crate::commit::note(crate::commit::Churn::UploadRefusedLow, refused);
     for (kind, items) in by_kind.into_iter().enumerate() {
         if items.is_empty() {
             continue;

@@ -110,31 +110,18 @@ fn one_arena() -> bool {
 fn evict_frames() -> Option<u64> {
     static FRAMES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FRAMES.get_or_init(|| {
-        let parsed = std::env::var("ORLA_MEMORY_EVICT_FRAMES")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        let n = match parsed {
-            Some(0) => return None,
-            Some(n) => n,
-            None => 300,
-        };
+        let n = std::env::var("ORLA_MEMORY_EVICT_FRAMES").ok()?.trim().parse::<u64>().ok().filter(|&n| n > 0)?;
         tracing::info!(frames = n, "title memory by address: pages only read are given back when unnamed that long (ORLA_MEMORY_EVICT_FRAMES)");
         Some(n)
     })
 }
-/// `ORLA_MEMORY_EVICT_ABOVE_MB` (scaled to GPU VRAM): [`evict_frames`] gives
-/// pages back only while more than this is held, in pages.
+/// `ORLA_MEMORY_EVICT_ABOVE_MB` (2048): [`evict_frames`] gives pages back
+/// only while more than this is held, in pages.
 fn evict_above() -> usize {
     static PAGES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PAGES.get_or_init(|| {
-        let default_mb = match crate::host::dedicated_vram_mb() {
-            1..=8192 => 256,
-            8193..=12288 => 768,
-            12289..=16384 => 1024,
-            _ => 2048,
-        };
         let mb = std::env::var("ORLA_MEMORY_EVICT_ABOVE_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-        (mb.unwrap_or(default_mb) << 20) / PAGE as usize
+        (mb.unwrap_or(2048) << 20) / PAGE as usize
     })
 }
 /// What is compared at a time.

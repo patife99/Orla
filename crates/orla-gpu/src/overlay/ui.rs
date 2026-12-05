@@ -16,7 +16,8 @@ use egui::epaint::{CornerRadius, Mesh, Shadow};
 use egui::{Align, Align2, Color32, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use super::feed::TitleKnob;
-use crate::live::{Entry, HudCorner, HudStyle, Kind};
+use super::PanelMode;
+use crate::live::{Entry, Kind};
 
 /// egui has a text field's keyboard focus (Esc is then its, not the menu's).
 static WANTS_KEYBOARD: AtomicBool = AtomicBool::new(false);
@@ -41,10 +42,6 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
         ((b as u16 * a16 + 127) / 255) as u8,
         a,
     )
-}
-
-fn rgba_f(r: u8, g: u8, b: u8, alpha: f32) -> Color32 {
-    rgba(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 const fn white_alpha(alpha: u8) -> Color32 {
@@ -230,10 +227,23 @@ pub(crate) struct Generation {
 /// What the overlay shows, taken a few times a second.
 #[derive(Clone, Default)]
 pub(crate) struct Stats {
+    /// The game's frames over the last second.
     pub(crate) fps: f64,
+    /// `1000 / fps`.
     pub(crate) frame_ms: f64,
     pub(crate) p90_ms: f64,
+    /// 1000 over the mean of the slowest `ceil(n / 100)` frame times of the
+    /// last minute; 0 under 100 frames.
     pub(crate) low1_fps: f64,
+    /// The same over the slowest `ceil(n / 1000)`; 0 under 1000 frames.
+    pub(crate) low01_fps: f64,
+    /// The title's memory copied per frame, in MB of 10^6 bytes.
+    pub(crate) copies_mb: f64,
+    /// The video memory Orla aims to stay under, in bytes: the budget times
+    /// the target share.
+    pub(crate) vram_target: Option<u64>,
+    /// The upscaler serving the title.
+    pub(crate) upscaling: super::upscaling::Upscaling,
     pub(crate) max_ms: f64,
     /// The card's busy share (percent) and the milliseconds that is a frame.
     pub(crate) card_busy: f64,
@@ -458,6 +468,12 @@ pub(crate) fn video_memory_lines(local: Option<(u64, u64)>, dedicated: Option<u6
         format!("{} of {} GiB budget", gib_or(local.map(|s| s.0)), gib_or(local.map(|s| s.1))),
         format!("capacity {} GiB · shared {} GiB", gib_or(dedicated), gib_or(shared)),
     ]
+}
+
+/// The 1% low's tile: a dash in the neutral colour while there are too few
+/// frames for it (the panel keeps 0 then), as the FPS panel shows it.
+fn low_tile(low: f64) -> (String, Color32) {
+    if low.is_finite() && low > 0.0 { (format!("{low:.0}"), fps_color(low)) } else { ("-".to_owned(), DIM) }
 }
 
 /// Good, so so, bad: for frames a second.
@@ -776,16 +792,6 @@ fn kv(ui: &mut egui::Ui, key: &str, value: impl Into<String>, color: Color32) {
     kv_sized(ui, key, value, color, 11.0, false);
 }
 
-fn bar(ui: &mut egui::Ui, share: f64, color: Color32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, BORDER_SUBTLE);
-    let w = rect.width() * share.clamp(0.0, 1.0) as f32;
-    if w >= 1.0 {
-        p.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 0.0, color);
-    }
-}
-
 fn stacked_vram_bar(ui: &mut egui::Ui, parts: [u64; 4], other: u64, budget: u64) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
     let p = ui.painter();
@@ -858,349 +864,9 @@ fn graph(ui: &mut egui::Ui, stats: &Stats, width: f32, height: f32, framed: bool
     }
 }
 
-// ============================================================================
-// F3 Performance HUD (Default: D · Frameless Micro-Meters)
-// ============================================================================
-
-fn hud_anchor(corner: HudCorner, ticker: bool) -> (Align2, egui::Vec2) {
-    if ticker {
-        match corner {
-            HudCorner::BottomLeft | HudCorner::BottomRight => (Align2::CENTER_BOTTOM, vec2(0.0, -14.0)),
-            _ => (Align2::CENTER_TOP, vec2(0.0, 14.0)),
-        }
-    } else {
-        match corner {
-            HudCorner::TopLeft => (Align2::LEFT_TOP, vec2(16.0, 16.0)),
-            HudCorner::TopRight => (Align2::RIGHT_TOP, vec2(-16.0, 16.0)),
-            HudCorner::BottomLeft => (Align2::LEFT_BOTTOM, vec2(16.0, -16.0)),
-            HudCorner::BottomRight => (Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0)),
-        }
-    }
-}
-
-/// Paints crisp drop-shadow text for the Frameless HUD so numbers stay readable
-/// over bright Vice City skies and dark interiors alike.
-fn shadow_text(painter: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Color32, shadow_alpha: f32) -> Rect {
-    let shadow = rgba_f(0, 0, 0, shadow_alpha);
-    painter.text(pos + vec2(1.0, 1.2), Align2::LEFT_CENTER, text, font.clone(), shadow);
-    painter.text(pos + vec2(0.0, 1.0), Align2::LEFT_CENTER, text, font.clone(), shadow);
-    painter.text(pos, Align2::LEFT_CENTER, text, font, color)
-}
-
-/// Layout D (default): Frameless — zero box/border/background, sharp left
-/// accent ticks, crisp shadowed monospace telemetry, and unframed amber sparkline.
-fn hud_frameless(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool, show_cpu_ram: bool, show_dev: bool) {
-    let shadow_a = (0.60 + 0.36 * opacity).clamp(0.50, 0.96);
-    let (fps, real) = shown_rate(stats);
-    let fps_col = fps_color(fps);
-    let gpu_col = share_color(stats.card_busy, 90.0, 99.0);
-    let vram_pct = stats.vram_local.map_or(0.0, |(u, b)| u as f64 * 100.0 / b.max(1) as f64);
-    let vram_warn = crate::vram::warn_percent() as f64;
-    let vram_col = share_color(vram_pct, vram_warn, 100.0);
-
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-
-        // Row 1: Primary FPS + frametime + 1% low / real FPS with sharp 3px accent tick.
-        let (r, _) = ui.allocate_exact_size(vec2(246.0, 26.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 2.0), vec2(3.0, r.height() - 4.0)), 0.0, ROSE);
-        let cy = r.center().y;
-        let mut x = r.left() + 10.0;
-        let fps_str = format!("{fps:.0}");
-        let r_fps = shadow_text(p, pos2(x, cy), &fps_str, FontId::monospace(23.0), fps_col, shadow_a);
-        x = r_fps.right() + 5.0;
-        let r_unit = shadow_text(p, pos2(x, cy + 2.0), "FPS", FontId::monospace(10.5), ROSE_TEXT, shadow_a);
-        x = r_unit.right() + 9.0;
-        let ms_str = format!("{:.1} ms", stats.frame_ms);
-        let r_ms = shadow_text(p, pos2(x, cy + 1.0), &ms_str, FontId::monospace(12.0), TEXT, shadow_a);
-        x = r_ms.right() + 7.0;
-        let sub = match real {
-            Some(ref r_txt) => format!("· {r_txt}"),
-            None => format!("· 1% {:.0}", stats.low1_fps),
-        };
-        shadow_text(p, pos2(x, cy + 1.5), &sub, FontId::monospace(10.5), SUBTEXT, shadow_a);
-
-        // Optional inline frameless sparkline.
-        if show_graph {
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                graph(ui, stats, 178.0, 22.0, false, false);
-            });
-        }
-
-        // Helper for compact micro-meter rows with sharp 2px colored left tick.
-        let meter = |ui: &mut egui::Ui, tick: Color32, tag: &str, primary: String, primary_col: Color32, secondary: String, sec_col: Color32| {
-            let (r, _) = ui.allocate_exact_size(vec2(246.0, 16.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 2.0), vec2(2.0, r.height() - 4.0)), 0.0, tick);
-            let cy = r.center().y;
-            let x0 = r.left() + 10.0;
-            shadow_text(p, pos2(x0, cy), tag, FontId::monospace(10.5), DIM, shadow_a);
-            let r_pri = shadow_text(p, pos2(x0 + 44.0, cy), &primary, FontId::monospace(11.0), primary_col, shadow_a);
-            if !secondary.is_empty() {
-                shadow_text(p, pos2((r_pri.right() + 8.0).max(x0 + 98.0), cy), &secondary, FontId::monospace(10.5), sec_col, shadow_a);
-            }
-        };
-
-        meter(
-            ui,
-            if stats.card_busy >= 90.0 { gpu_col } else { TEAL },
-            "GPU",
-            format!("{:.0}%", stats.card_busy),
-            gpu_col,
-            format!("{:.1} ms", stats.card_ms),
-            SUBTEXT,
-        );
-
-        if let Some((used, budget)) = stats.vram_local {
-            meter(
-                ui,
-                if vram_pct >= vram_warn { vram_col } else { ROSE },
-                "VRAM",
-                format!("{:.1} / {:.1} GB", gib(used), gib(budget)),
-                vram_col,
-                format!("{vram_pct:.0}%"),
-                DIM,
-            );
-        }
-
-        if show_cpu_ram {
-            let cpu_col = share_color(f64::from(stats.cpu_pct), 80.0, 95.0);
-            let ram_str = if stats.ram_total > 0 {
-                format!("RAM {:.1}G", gib(stats.ram_used))
-            } else {
-                String::new()
-            };
-            meter(ui, BORDER_HOVER, "CPU", format!("{:.0}%", stats.cpu_pct), cpu_col, ram_str, SUBTEXT);
-        }
-
-        if show_dev {
-            if let Some(t) = stats.translators {
-                let late_col = if t.late_lists >= 1.0 { AMBER } else { SUBTEXT };
-                meter(
-                    ui,
-                    AMBER,
-                    "DEV",
-                    format!("Sub {:.1}ms", stats.submit_ms),
-                    if stats.submit_ms > 30.0 { AMBER } else { TEXT },
-                    format!("Late {:.1} · {:.0}ms", t.late_lists, t.latest_ms),
-                    late_col,
-                );
-            } else {
-                meter(ui, AMBER, "DEV", format!("Sub {:.1}ms", stats.submit_ms), TEXT, String::new(), DIM);
-            }
-        }
-
-        if stats.pipelines_making > 0 {
-            meter(ui, AMBER, "PSO", format!("{} compiling", stats.pipelines_making), AMBER, String::new(), DIM);
-        }
-    });
-}
-
-/// Layout A: Compact Bar — sharp horizontal Tactical Slate segmented strip with 3px left amber bar.
-fn hud_ticker(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool, show_cpu_ram: bool, show_dev: bool) {
-    let bg = rgba_f(11, 12, 15, opacity);
-    let (fps, real) = shown_rate(stats);
-    let sep = |ui: &mut egui::Ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
-        ui.painter().rect_filled(r, 0.0, BORDER_GLASS);
-    };
-
-    let resp = egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0f32, BORDER_GLASS))
-        .corner_radius(8.0)
-        .inner_margin(Margin { left: 13, right: 12, top: 6, bottom: 6 })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 9.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(format!("{fps:.0}")).size(18.0).strong().monospace().color(fps_color(fps)));
-                    ui.label(RichText::new("FPS").size(10.0).strong().monospace().color(ROSE_TEXT));
-                    if let Some(real) = real {
-                        ui.label(RichText::new(format!("({real})")).size(10.0).monospace().color(DIM));
-                    }
-                });
-                sep(ui);
-                ui.label(RichText::new(format!("{:.1} ms", stats.frame_ms)).size(11.5).strong().monospace().color(TEXT));
-                ui.label(RichText::new(format!("1% {:.0}", stats.low1_fps)).size(10.5).monospace().color(DIM));
-                if show_graph {
-                    graph(ui, stats, 82.0, 19.0, false, false);
-                }
-                sep(ui);
-                let gpu_col = share_color(stats.card_busy, 90.0, 99.0);
-                ui.label(RichText::new("GPU").size(10.0).monospace().color(DIM));
-                ui.label(RichText::new(format!("{:.0}%", stats.card_busy)).size(11.5).strong().monospace().color(gpu_col));
-                if show_cpu_ram {
-                    ui.label(RichText::new("CPU").size(10.0).monospace().color(DIM));
-                    ui.label(RichText::new(format!("{:.0}%", stats.cpu_pct)).size(11.5).strong().monospace().color(TEXT));
-                }
-                if let Some((used, budget)) = stats.vram_local {
-                    let pct = used as f64 * 100.0 / budget.max(1) as f64;
-                    let warn = crate::vram::warn_percent() as f64;
-                    ui.label(RichText::new("VRAM").size(10.0).monospace().color(DIM));
-                    ui.label(
-                        RichText::new(format!("{:.1}/{:.1}G", gib(used), gib(budget)))
-                            .size(11.5)
-                            .strong()
-                            .monospace()
-                            .color(share_color(pct, warn, 100.0)),
-                    );
-                }
-                if show_dev {
-                    sep(ui);
-                    ui.label(RichText::new(format!("Sub {:.1}ms", stats.submit_ms)).size(10.0).monospace().color(DIM));
-                    if let Some(t) = stats.translators {
-                        ui.label(
-                            RichText::new(format!("Late {:.1}", t.late_lists))
-                                .size(10.0)
-                                .monospace()
-                                .color(if t.late_lists >= 1.0 { AMBER } else { DIM }),
-                        );
-                    }
-                }
-                if stats.pipelines_making > 0 {
-                    sep(ui);
-                    ui.label(RichText::new(format!("PSO {}", stats.pipelines_making)).size(10.0).strong().monospace().color(AMBER));
-                }
-            });
-        })
-        .response;
-    ui.painter().rect_filled(Rect::from_min_size(resp.rect.min, vec2(3.0, resp.rect.height())), 0.0, ROSE);
-}
-
-/// Layout B: Telemetry Card — sharp Tactical Slate vertical card with 3px left amber stripe.
-fn hud_card(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool, show_cpu_ram: bool, show_dev: bool) {
-    let bg = rgba_f(11, 12, 15, opacity);
-    let resp = egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0f32, BORDER_GLASS))
-        .corner_radius(8.0)
-        .inner_margin(Margin { left: 13, right: 11, top: 9, bottom: 9 })
-        .show(ui, |ui| {
-            ui.set_width(226.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.horizontal(|ui| {
-                let (fps, real) = shown_rate(stats);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(RichText::new(format!("{fps:.0}")).size(26.0).strong().monospace().color(fps_color(fps)));
-                        ui.label(RichText::new("FPS").size(10.0).strong().monospace().color(ROSE_TEXT));
-                    });
-                    let sub = real.unwrap_or_else(|| format!("1% {:.0} · {}p", stats.low1_fps, stats.size.1));
-                    ui.label(RichText::new(sub).size(10.0).monospace().color(DIM));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    ui.vertical(|ui| {
-                        ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                            ui.label(RichText::new(format!("{:.1} ms", stats.frame_ms)).size(12.5).strong().monospace().color(TEXT));
-                            ui.label(RichText::new(format!("p90 {:.0} · max {:.0}", stats.p90_ms, stats.max_ms)).size(9.5).monospace().color(DIM));
-                        });
-                    });
-                });
-            });
-            if show_graph {
-                graph(ui, stats, ui.available_width(), 32.0, true, false);
-            }
-            let gpu_col = share_color(stats.card_busy, 90.0, 99.0);
-            kv(ui, "GPU", format!("{:.0}% · {:.1} ms", stats.card_busy, stats.card_ms), gpu_col);
-            bar(ui, stats.card_busy / 100.0, if stats.card_busy >= 90.0 { gpu_col } else { TEAL }, 2.5);
-            if let Some((used, budget)) = stats.vram_local {
-                let pct = used as f64 * 100.0 / budget.max(1) as f64;
-                let warn = crate::vram::warn_percent() as f64;
-                let col = share_color(pct, warn, 100.0);
-                kv(ui, "VRAM", format!("{:.1} / {:.1} GB · {pct:.0}%", gib(used), gib(budget)), col);
-                bar(ui, pct / 100.0, if pct >= warn { col } else { ROSE }, 2.5);
-            }
-            if show_cpu_ram {
-                hairline(ui);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CPU").size(10.5).color(DIM));
-                    ui.label(RichText::new(format!("{:.0}%", stats.cpu_pct)).size(10.5).strong().monospace().color(TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if stats.ram_total > 0 {
-                            ui.label(RichText::new(format!("{:.1}G", gib(stats.ram_used))).size(10.5).strong().monospace().color(TEXT));
-                            ui.label(RichText::new("RAM").size(10.5).color(DIM));
-                        }
-                    });
-                });
-            }
-            if show_dev {
-                hairline(ui);
-                kv(ui, "Submit", format!("{:.1} ms", stats.submit_ms), if stats.submit_ms > 30.0 { AMBER } else { SUBTEXT });
-                if let Some(t) = stats.translators {
-                    kv(ui, "Late lists", format!("{:.1} · {:.0} ms", t.late_lists, t.latest_ms), if t.late_lists >= 1.0 { AMBER } else { SUBTEXT });
-                }
-            }
-            if stats.pipelines_making > 0 {
-                kv(ui, "Pipelines", format!("{} compiling", stats.pipelines_making), AMBER);
-            }
-        })
-        .response;
-    ui.painter().rect_filled(Rect::from_min_size(resp.rect.min, vec2(3.0, resp.rect.height())), 0.0, ROSE);
-}
-
-/// Layout C: Compact Badge — sharp single-line tactical FPS & VRAM readout.
-fn hud_pill(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool) {
-    let bg = rgba_f(11, 12, 15, opacity);
-    let (fps, _) = shown_rate(stats);
-    let resp = egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0f32, BORDER_GLASS))
-        .corner_radius(8.0)
-        .inner_margin(Margin { left: 11, right: 10, top: 5, bottom: 5 })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.label(RichText::new(format!("{fps:.0}")).size(15.5).strong().monospace().color(fps_color(fps)));
-                    ui.label(RichText::new("FPS").size(9.5).strong().monospace().color(ROSE_TEXT));
-                });
-                if show_graph {
-                    graph(ui, stats, 60.0, 15.0, false, false);
-                }
-                ui.label(RichText::new(format!("{:.1}ms", stats.frame_ms)).size(10.5).monospace().color(SUBTEXT));
-                if let Some((used, budget)) = stats.vram_local {
-                    let pct = used as f64 * 100.0 / budget.max(1) as f64;
-                    pill_badge(ui, &format!("VRAM {pct:.0}%"), ROSE_SOFT, ROSE_TEXT);
-                }
-            });
-        })
-        .response;
-    ui.painter().rect_filled(Rect::from_min_size(resp.rect.min, vec2(2.0, resp.rect.height())), 0.0, ROSE);
-}
-
-/// Renders the F3 Performance HUD using the persisted style, corner, and metrics.
-pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
-    // Orla draws its own.
-    super::orla::hud(ctx, stats);
-}
-
-#[allow(dead_code)]
-fn upstream_hud(ctx: &egui::Context, stats: &Stats) {
-    let style = crate::live::hud_style();
-    let corner = crate::live::hud_corner();
-    let opacity = crate::live::HUD_OPACITY.get();
-    let show_graph = crate::live::HUD_SHOW_GRAPH.get();
-    let show_cpu_ram = crate::live::HUD_SHOW_CPU_RAM.get();
-    let show_dev = crate::live::HUD_SHOW_DEV.get();
-    let (anchor, offset) = hud_anchor(corner, style == HudStyle::Ticker);
-
-    egui::Area::new(egui::Id::new("orla hud"))
-        .anchor(anchor, offset)
-        .interactable(false)
-        .order(egui::Order::Background)
-        .show(ctx, |ui| match style {
-            HudStyle::Frameless => hud_frameless(ui, stats, opacity, show_graph, show_cpu_ram, show_dev),
-            HudStyle::Ticker => hud_ticker(ui, stats, opacity, show_graph, show_cpu_ram, show_dev),
-            HudStyle::Card => hud_card(ui, stats, opacity, show_graph, show_cpu_ram, show_dev),
-            HudStyle::Pill => hud_pill(ui, stats, opacity, show_graph),
-        });
+/// The FPS panel (F3) in `mode`, top left (`super::fps_panel`).
+pub(crate) fn hud(ctx: &egui::Context, stats: &Stats, mode: PanelMode) {
+    super::fps_panel::draw(ctx, stats, mode)
 }
 
 /// The frame recording's mark in the upper right corner (diagnostics builds).
@@ -1576,8 +1242,10 @@ fn knob_choices(k: &TitleKnob) -> std::ops::RangeInclusive<u32> {
     0..=k.max.min(3).max(k.value).max(k.start)
 }
 
-/// Stages a one-click quality preset across available title knobs.
-fn stage_quality_preset(state: &mut MenuState, knobs: &[TitleKnob], tier: u32) {
+/// Stages a one-click quality preset across available title knobs. A level
+/// already saved for the next start is staged too, even when the preset's
+/// level is the running one, so the preset replaces the saved level.
+fn stage_quality_preset(state: &mut MenuState, knobs: &[TitleKnob], tier: u32, next_start: &[(&'static str, u32)]) {
     state.title_edits.clear();
     for k in knobs {
         if k.name == "taa" {
@@ -1595,7 +1263,7 @@ fn stage_quality_preset(state: &mut MenuState, knobs: &[TitleKnob], tier: u32) {
         } else {
             tier.min(max_v)
         };
-        if target != k.value {
+        if target != k.value || super::feed::chosen_for_next_start(k, next_start).is_some() {
             state.title_edits.push((k.name, target));
         }
     }
@@ -1635,6 +1303,12 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
         }
     }
 
+    let next_start = super::feed::next_start_levels();
+    if settings.knobs.iter().any(|k| super::feed::chosen_for_next_start(k, &next_start).is_some()) {
+        note(ui, super::orla::tr("Sombras: a mudança vale a partir do próximo início do jogo. A escolha ficou salva.", "Shadows: the change takes effect the next time the game starts. Your choice is saved."), AMBER);
+        ui.add_space(4.0);
+    }
+
     section_label(ui, "Quick Quality Preset");
     let sync_status = match settings.update {
         (0, _) | (_, None) => format!("{} knobs · {:.0}s ago", settings.knobs.len(), settings.at.elapsed().as_secs_f32()),
@@ -1653,7 +1327,7 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                 for (label, tier) in [("Performance", 0), ("Balanced", 1), ("High", 2), ("Ultra", 3)] {
                     if chip_button(ui, label, false, editable).clicked() {
-                        stage_quality_preset(state, &settings.knobs, tier);
+                        stage_quality_preset(state, &settings.knobs, tier, &next_start);
                     }
                 }
             });
@@ -1672,8 +1346,11 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for k in group {
+                    let next = super::feed::chosen_for_next_start(k, &next_start);
                     let chosen = state.title_edits.iter().find(|(n, _)| *n == k.name).map_or(k.value, |e| e.1);
-                    let edited = chosen != k.value;
+                    // A level saved for the next start can be put back to the
+                    // running one: that pick stays an edit though it equals it.
+                    let edited = chosen != k.value || state.title_edits.iter().any(|(n, _)| *n == k.name);
                     let nice = knob_label(k.name);
                     let display = if nice.is_empty() { k.name } else { nice };
                     let choices: Vec<u32> = knob_choices(k).collect();
@@ -1687,7 +1364,13 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
                         k.name,
                         display,
                         None,
-                        if edited { Some(("PENDING", ROSE_SOFT, ROSE_TEXT)) } else { None },
+                        if edited {
+                            Some(("PENDING", ROSE_SOFT, ROSE_TEXT))
+                        } else if next.is_some() {
+                            Some((super::orla::tr("PRÓXIMO INÍCIO", "NEXT START"), ROSE_SOFT, ROSE_TEXT))
+                        } else {
+                            None
+                        },
                         edited || k.value != k.start,
                         |ui| {
                             let delta = vice_stepper(ui, &short, edited, editable);
@@ -1699,16 +1382,22 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
                     );
                     if next_pick != chosen {
                         state.title_edits.retain(|(n, _)| *n != k.name);
-                        if next_pick != k.value {
+                        if next_pick != k.value || next.is_some() {
                             state.title_edits.push((k.name, next_pick));
                         }
                     }
                     if active {
-                        let extra = if edited {
+                        let mut extra = if edited {
                             format!(" Pending: {} (live: {}).", knob_value(k.name, chosen), knob_value(k.name, k.value))
                         } else {
                             format!(" Current: {}.", knob_value(k.name, k.value))
                         };
+                        if super::feed::waits_for_next_start(k.name) {
+                            extra.push_str(super::orla::tr(" Esta opção muda no próximo início do jogo, não na hora.", " This option changes the next time the game starts, not right away."));
+                        }
+                        if let Some(v) = next {
+                            extra.push_str(&format!(" {}: {}.", super::orla::tr("Escolhido para o próximo início", "Chosen for the next start"), knob_value(k.name, v)));
+                        }
                         *inspector = InspectorInfo {
                             title: display.to_owned(),
                             body: format!("{}{}", knob_description(k.name), extra),
@@ -1783,102 +1472,57 @@ fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, insp
 }
 
 // ============================================================================
-// Tab 4: Overlay (F3 HUD Style, Position, Opacity, Scale, Metrics & Tabs)
+// Tab 4: Overlay (FPS panel mode, Opacity, Scale & Tabs)
 // ============================================================================
 
-fn overlay_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
-    section_label(ui, "F3 Performance HUD");
+/// What the chip of a panel mode says.
+fn panel_mode_label(mode: PanelMode) -> &'static str {
+    use super::orla::tr;
+    match mode {
+        PanelMode::Simple => tr("Simples", "Simple"),
+        PanelMode::Complete => tr("Completo", "Full"),
+        PanelMode::Off => tr("Desligado", "Off"),
+    }
+}
 
-    let mut hud_on = super::hud_shown();
-    let shown_active = glass_row(
+fn overlay_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+    use super::orla::tr;
+    section_label(ui, tr("Painel de FPS", "FPS panel"));
+
+    let mode = super::panel_mode();
+    let key = orla_core::hotkeys::binding(orla_core::hotkeys::Action::Hud).label;
+    let subtitle = format!("{key} {}", tr("alterna: simples, completo, desligado", "cycles: simple, full, off"));
+    let panel_active = glass_row(
         ui,
         state,
-        "overlay.hud_shown",
-        "Show F3 HUD",
-        Some(("Hotkey: F3 · Remembers state across restarts", DIM)),
+        "overlay.panel_mode",
+        tr("Painel de FPS", "FPS panel"),
+        Some((subtitle.as_str(), DIM)),
         Some(("LIVE", TEAL_SOFT, TEAL)),
-        hud_on,
+        mode != PanelMode::Off,
         |ui| {
-            if vice_toggle(ui, &mut hud_on).changed() {
-                super::set_hud(hud_on);
+            // Drawn right to left.
+            for m in [PanelMode::Off, PanelMode::Complete, PanelMode::Simple] {
+                if chip_button(ui, panel_mode_label(m), mode == m, true).clicked() {
+                    super::set_panel_mode(m);
+                }
             }
         },
     );
-    if shown_active {
+    if panel_active {
         *inspector = InspectorInfo {
-            title: "Show F3 Performance HUD".to_owned(),
-            body: "Toggles the in-game F3 telemetry overlay. Your open or closed choice is saved in overlay.txt and restored on the next launch.".to_owned(),
-            reset_entry: None,
-        };
-    }
-
-    let cur_style = crate::live::hud_style();
-    let style_active = glass_row(
-        ui,
-        state,
-        "overlay.hud_style",
-        "HUD layout",
-        Some(("Frameless, Compact Bar, Telemetry Card, or Compact Badge", DIM)),
-        Some(("LIVE", TEAL_SOFT, TEAL)),
-        false,
-        |ui| {
-            egui::ComboBox::from_id_salt("orla hud style")
-                .selected_text(RichText::new(cur_style.label()).size(11.5).strong().color(TEXT))
-                .width(154.0)
-                .show_ui(ui, |ui| {
-                    for s in HudStyle::ALL {
-                        if ui.selectable_label(cur_style == s, s.label()).clicked() {
-                            crate::live::set_hud_style(s);
-                        }
-                    }
-                });
-        },
-    );
-    if style_active {
-        *inspector = InspectorInfo {
-            title: "F3 HUD Layout".to_owned(),
-            body: "Choose how the F3 performance overlay is drawn: Frameless (shadowed telemetry with no box), Compact Bar, Telemetry Card, or Compact Badge.".to_owned(),
-            reset_entry: None,
-        };
-    }
-
-    let cur_corner = crate::live::hud_corner();
-    let corner_active = glass_row(
-        ui,
-        state,
-        "overlay.hud_corner",
-        "HUD position",
-        None,
-        None,
-        false,
-        |ui| {
-            egui::ComboBox::from_id_salt("orla hud corner")
-                .selected_text(RichText::new(cur_corner.label()).size(11.5).color(TEXT))
-                .width(154.0)
-                .show_ui(ui, |ui| {
-                    for c in HudCorner::ALL {
-                        if ui.selectable_label(cur_corner == c, c.label()).clicked() {
-                            crate::live::set_hud_corner(c);
-                        }
-                    }
-                });
-        },
-    );
-    if corner_active {
-        *inspector = InspectorInfo {
-            title: "F3 HUD Position".to_owned(),
-            body: "Anchors the F3 overlay to any corner of the screen (Horizontal Ticker switches between top-center and bottom-center).".to_owned(),
+            title: tr("Painel de FPS", "FPS panel").to_owned(),
+            body: tr(
+                "Fica no canto superior esquerdo. Simples: FPS, tempo de quadro, resolução, upscaler e geração de quadros. Completo: também 1% low, 0.1% low, GPU, cópias por quadro e VRAM (em uso, alvo e limite). O Aurora define o modo inicial de cada partida.",
+                "Sits in the top-left corner. Simple: FPS, frame time, resolution, upscaler and frame generation. Full: also 1% low, 0.1% low, GPU, copies per frame and VRAM (used, target and budget). Aurora sets the starting mode for each session.",
+            )
+            .to_owned(),
             reset_entry: None,
         };
     }
 
     entry_row_by_name(ui, state, "ORLA_HUD_OPACITY", None, inspector);
     entry_row_by_name(ui, state, "ORLA_OVERLAY_SCALE", None, inspector);
-
-    section_label(ui, "F3 HUD Metrics");
-    entry_row_by_name(ui, state, "ORLA_HUD_GRAPH", None, inspector);
-    entry_row_by_name(ui, state, "ORLA_HUD_CPU_RAM", None, inspector);
-    entry_row_by_name(ui, state, "ORLA_HUD_DEV", Some(("Submit ms & Late command lists", DIM)), inspector);
 
     section_label(ui, "Interface & Extra Tabs");
     entry_row_by_name(ui, state, "ORLA_STARTUP_CARD", None, inspector);
@@ -2562,7 +2206,8 @@ fn dev_tab(ui: &mut egui::Ui, stats: &Stats, actions: &mut Vec<Action>, state: &
                 mini(ui, format!("{fps:.0}"), "FPS", fps_color(fps));
                 mini(ui, format!("{:.1}ms", stats.frame_ms), "FRAME", frame_color(stats.frame_ms as f32));
                 mini(ui, format!("{:.0}ms", stats.p90_ms), "P90", frame_color(stats.p90_ms as f32));
-                mini(ui, format!("{:.0}", stats.low1_fps), "1% LOW", fps_color(stats.low1_fps));
+                let (low, low_color) = low_tile(stats.low1_fps);
+                mini(ui, low, "1% LOW", low_color);
             });
 
             graph(ui, stats, ui.available_width(), 54.0, true, true);
@@ -2986,13 +2631,20 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
                     let apply_lbl = if pending > 0 { format!("Aplicar ({pending})") } else { "Aplicar".to_owned() };
                     let apply_clicked = chip_button(ui, &apply_lbl, pending > 0, editable).clicked() || (editable && pending > 0 && enter_pressed);
                     if apply_clicked {
-                        let changes = if !state.title_edits.is_empty() {
+                        let edited = !state.title_edits.is_empty();
+                        let changes = if edited {
                             std::mem::take(&mut state.title_edits)
                         } else {
                             settings.as_ref().map(|s| s.knobs.iter().map(|k| (k.name, k.value)).collect()).unwrap_or_default()
                         };
-                        super::feed::request_title_settings(changes);
-                        super::feed::force_title_settings();
+                        let (now, next_start) = super::feed::split_for_next_start(changes);
+                        if edited {
+                            super::feed::save_for_next_start(&next_start);
+                        }
+                        if !now.is_empty() {
+                            super::feed::request_title_settings(now);
+                            super::feed::force_title_settings();
+                        }
                     }
                     if pending > 0 && chip_button(ui, "Desfazer", false, true).clicked() {
                         state.title_edits.clear();
@@ -3081,6 +2733,11 @@ pub(crate) fn startup_caches(s: &Startup) -> (&'static str, Color32) {
     }
 }
 
+/// The start's curtain over the whole picture ([`super::orla::start_curtain`]).
+pub(crate) fn start_curtain(ctx: &egui::Context, s: &Startup) {
+    super::orla::start_curtain(ctx, s);
+}
+
 /// The startup card, small, in the top right corner.
 pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
     // Orla draws its own.
@@ -3166,6 +2823,14 @@ pub(crate) mod tests {
             frame_ms: 31.8,
             p90_ms: 38.0,
             low1_fps: 17.0,
+            low01_fps: 24.6,
+            copies_mb: 12.4,
+            vram_target: Some(11_390 << 20),
+            upscaling: crate::overlay::upscaling::Upscaling {
+                kind: crate::overlay::upscaling::Kind::Fsr(4),
+                quality: Some(1),
+                sizes: Some(((2560, 1440), (3840, 2160))),
+            },
             max_ms: 81.0,
             card_busy: 88.0,
             card_ms: 28.0,
@@ -3263,6 +2928,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_preset_replaces_a_level_saved_for_the_next_start() {
+        let knobs = [
+            TitleKnob { name: "directionalShadowQuality", value: 1, start: 1, max: 3 },
+            TitleKnob { name: "localShadowQuality", value: 0, start: 0, max: 3 },
+            TitleKnob { name: "treeQuality", value: 0, start: 0, max: 7 },
+        ];
+        let mut state = MenuState::default();
+        // Performance: the sun's level 1 is the running one, but 3 is saved.
+        stage_quality_preset(&mut state, &knobs, 0, &[("directionalShadowQuality", 3)]);
+        assert_eq!(state.title_edits, vec![("directionalShadowQuality", 1)]);
+        // Nothing saved: a level that already runs is not staged.
+        stage_quality_preset(&mut state, &knobs, 0, &[]);
+        assert!(state.title_edits.is_empty());
+        // A saved level equal to the running one is not a pending change.
+        stage_quality_preset(&mut state, &knobs, 0, &[("localShadowQuality", 0)]);
+        assert!(state.title_edits.is_empty());
+        // A saved level for a knob the preset moves anyway: one edit.
+        stage_quality_preset(&mut state, &knobs, 2, &[("localShadowQuality", 3)]);
+        assert_eq!(state.title_edits.iter().filter(|(n, _)| *n == "localShadowQuality").count(), 1);
+    }
+
+    #[test]
+    fn the_low_tile_shows_a_dash_without_a_low() {
+        assert_eq!(low_tile(0.0), ("-".to_owned(), DIM));
+        assert_eq!(low_tile(f64::NAN), ("-".to_owned(), DIM));
+        assert_eq!(low_tile(17.0), ("17".to_owned(), fps_color(17.0)));
+    }
+
+    #[test]
     fn fps_cap_labels_match_presets() {
         assert_eq!(current_fps_cap_label(false, 33.333), "Game Default (30 FPS)");
         assert_eq!(current_fps_cap_label(true, 0.0), "Uncapped");
@@ -3271,7 +2965,7 @@ pub(crate) mod tests {
         assert_eq!(current_fps_cap_label(true, 10.0), "100 FPS  (10.0 ms)");
     }
 
-    /// Every HUD style and every drawer tab builds cleanly without panicking.
+    /// Both FPS panel modes and every drawer tab build cleanly without panicking.
     #[test]
     fn every_tab_builds() {
         let ctx = egui::Context::default();
@@ -3286,23 +2980,16 @@ pub(crate) mod tests {
                     ..Default::default()
                 };
                 let out = ctx.run(input, |ctx| {
-                    hud(ctx, &stats);
+                    hud(ctx, &stats, PanelMode::Complete);
                     let mut actions = Vec::new();
                     assert!(menu(ctx, &stats, &mut state, false, &mut actions));
                 });
                 assert!(!out.shapes.is_empty());
             }
         }
-        // Test all 4 F3 HUD layout modes directly.
-        for style in HudStyle::ALL {
-            let out = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::Area::new(egui::Id::new(("test hud", style as u8))).show(ctx, |ui| match style {
-                    HudStyle::Frameless => hud_frameless(ui, &stats, 0.85, true, true, true),
-                    HudStyle::Ticker => hud_ticker(ui, &stats, 0.85, true, true, true),
-                    HudStyle::Card => hud_card(ui, &stats, 0.85, true, true, true),
-                    HudStyle::Pill => hud_pill(ui, &stats, 0.85, true),
-                });
-            });
+        // Both modes of the FPS panel.
+        for mode in [PanelMode::Simple, PanelMode::Complete] {
+            let out = ctx.run(egui::RawInput::default(), |ctx| hud(ctx, &stats, mode));
             assert!(!out.shapes.is_empty());
         }
         // Directly exercise Cheats and Dev tabs even when opt-in flags are off.
@@ -3367,10 +3054,11 @@ pub(crate) mod tests {
             let ctx = egui::Context::default();
             apply_style(&ctx);
             let mut state = MenuState { tab: Tab::Dev, ..Default::default() };
-            let margin = 14.0_f32;
-            let drawer_w = (w * 0.37_f32).clamp(420.0, 520.0).min((w - 2.0 * margin).max(320.0));
-            let min_x = margin;
-            let max_x = margin + drawer_w;
+            // The menu's band, as `menu` lays it out: centred, across the lower part of the screen.
+            let margin = 24.0_f32;
+            let drawer_w = (w * 0.80_f32).clamp(760.0, 1480.0).min((w - 2.0 * margin).max(320.0));
+            let min_x = w / 2.0 - drawer_w / 2.0;
+            let max_x = w / 2.0 + drawer_w / 2.0;
 
             // Run 3 passes so ScrollArea content_size stabilizes across frames.
             let mut last = None;

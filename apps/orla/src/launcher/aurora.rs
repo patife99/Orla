@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::{io::AsRawHandle, process::CommandExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,18 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use super::{Choices, Job, JobGuard, presence};
+use super::{Choices, Job, JobGuard, pagefile, presence};
+
+mod lists;
+mod tweaks;
+
+/// The FPS panel at the start (`ORLA_PANEL`): true/false from older requests, or simple, complete, off.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Hud {
+    Shown(bool),
+    Named(String),
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +46,16 @@ struct Request {
     reuse_texture_mips: bool,
     #[serde(default)]
     memory_max: bool,
-    hud: bool,
+    /// Presents held to an even rhythm (`ORLA_PRESENT_SMOOTH`).
+    #[serde(default)]
+    smooth: bool,
+    /// What is under test (`ORLA_THIN_SPLIT`, with the detailed measurements).
+    #[serde(default)]
+    experimental: bool,
+    /// Where the time goes, sampled while playing (`ORLA_HOT`, with the detailed measurements).
+    #[serde(default)]
+    hot: bool,
+    hud: Hud,
     loading: bool,
     presence: bool,
     prepare: bool,
@@ -49,6 +69,12 @@ struct Request {
     warmup: String,
     #[serde(default)]
     warm_workers: u32,
+    /// How far the title draws detail (`ORLA_LOD_SCALE`, `ORLA_SMALL_CULL`, `ORLA_VEHICLE_LOD_BIAS`).
+    #[serde(default)]
+    draw_distance: String,
+    /// The player's own switches, `NAME=value` with `;` between them, over Aurora's choices.
+    #[serde(default)]
+    extra: String,
     #[serde(default)]
     key_menu: String,
     #[serde(default)]
@@ -57,6 +83,12 @@ struct Request {
     key_hud: String,
     #[serde(default)]
     key_help: String,
+    /// The `.orlalist` file an `export` or `import` stage works on.
+    #[serde(default)]
+    list: String,
+    /// The list included with the package, added before a run, prepare or warm.
+    #[serde(default)]
+    shipped_list: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,11 +181,24 @@ impl Request {
         Ok(keys)
     }
 
+    fn panel(&self) -> Result<&'static str> {
+        match &self.hud {
+            Hud::Shown(true) => Ok("simple"),
+            Hud::Shown(false) => Ok("off"),
+            Hud::Named(name) => ["simple", "complete", "off"]
+                .into_iter()
+                .find(|known| known == name)
+                .context("unsupported FPS panel choice"),
+        }
+    }
+
     fn choices(&self) -> Result<Choices> {
         let warmup = self.warmup()?;
         validate_warm_workers(self.warm_workers,available_workers())?;
         self.hotkeys()?;
-        ensure!(["run", "prepare", "warm", "resolve"].contains(&self.stage.as_str()), "unknown Aurora action");
+        let draw = tweaks::draw_pairs(&self.draw_distance)?;
+        let extra = tweaks::checked_extra(&self.extra)?;
+        ensure!(["run", "prepare", "warm", "resolve", "export", "import"].contains(&self.stage.as_str()), "unknown Aurora action");
         ensure!(["FSR 4", "FSR 3.1", "Jogo"].contains(&self.upscaler.as_str()), "unsupported upscaler");
         ensure!([0, 30, 60].contains(&self.cap), "unsupported frame cap");
         ensure!(self.output.is_empty() || self.output == "auto" || orla_loader::resolution::parse_output(&self.output).is_some(), "unsupported output resolution");
@@ -178,12 +223,37 @@ impl Request {
         c.skip_intro = self.skip_intro;
         c.rich_presence = self.presence;
         c.prepare = warmup != Warmup::Background;
+        c.extra = tweaks::extra_text(draw, &extra);
         Ok(c)
+    }
+
+    /// The list file of an `export` or `import` stage; any other stage has none.
+    fn list_path(&self) -> Result<Option<PathBuf>> {
+        let listing = matches!(self.stage.as_str(), "export" | "import");
+        ensure!(listing == !self.list.is_empty(), "a pipeline list file goes with export and import only");
+        (!self.list.is_empty()).then(|| lists::checked_list(&self.list)).transpose()
+    }
+
+    /// The list included with the package; only run, prepare and warm take it.
+    fn shipped_path(&self) -> Result<Option<PathBuf>> {
+        if self.shipped_list.is_empty() {
+            return Ok(None);
+        }
+        ensure!(["run", "prepare", "warm"].contains(&self.stage.as_str()), "the included pipeline list goes with run, prepare and warm only");
+        lists::checked_list(&self.shipped_list).map(Some)
     }
 }
 
-fn command(job: Job, c: &Choices, env: &BTreeMap<String, (String, String)>, home: &Path) -> Result<Command> {
+/// The engine process of a job, with the environment Aurora chose and no window.
+pub(super) fn base_command(env: &BTreeMap<String, (String, String)>, home: &Path) -> Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.current_dir(home).env_clear().creation_flags(super::CREATE_NO_WINDOW).stdin(Stdio::null());
+    for (k,v) in env.values() { cmd.env(k,v); }
+    Ok(cmd)
+}
+
+fn command(job: Job, c: &Choices, env: &BTreeMap<String, (String, String)>, home: &Path) -> Result<Command> {
+    let mut cmd = base_command(env, home)?;
     cmd.args(job.arguments());
     if job == Job::Play { cmd.arg(&c.exe).arg("--execute"); }
     else { cmd.arg("--progress"); }
@@ -201,8 +271,6 @@ fn command(job: Job, c: &Choices, env: &BTreeMap<String, (String, String)>, home
             cmd.arg("--jobs").arg(automatic.to_string());
         }
     }
-    cmd.current_dir(home).env_clear().creation_flags(super::CREATE_NO_WINDOW).stdin(Stdio::null());
-    for (k,v) in env.values() { cmd.env(k,v); }
     if job != Job::Play {
         cmd.env_remove("ORLA_MEMORY_MAX");
         cmd.env_remove("ORLA_TEXTURE_STORE").env("ORLA_DLSS", "0").env("ORLA_DLSS_FRAMEGEN", "0");
@@ -233,17 +301,26 @@ fn stage_limited(job: Job, c: &Choices, env: &BTreeMap<String, (String,String)>,
     presence::update(c,phase);
     let mut cmd=command(job,c,env,home)?;
     if let Some(limit)=limit { cmd.arg("--limit").arg(limit.to_string()); }
+    let mut shaders = None;
+    supervised(name, cmd, |line| {
+        if job == Job::Shaders && let Some(counts) = WarmProgress::shaders(line) {
+            shaders = Some(counts);
+        }
+    })?;
+    Ok(shaders)
+}
+
+/// Runs an engine process under the job guard: its output lines are shown
+/// (and given to `each`), its exit is recorded, and a failure is an error.
+pub(super) fn supervised(name: &str, mut cmd: Command, mut each: impl FnMut(&str)) -> Result<()> {
     let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
     let guard=JobGuard::attach(child.as_raw_handle() as _);
     if guard.is_none() { let _=child.kill(); let _=child.wait(); anyhow::bail!("cannot supervise the engine process"); }
     println!("ORLA_CHILD {name} {}",child.id());
-    let mut shaders = None;
     if let Some(out)=child.stdout.take() {
         for line in BufReader::new(out).lines() {
             let line = line?;
-            if job == Job::Shaders && let Some(counts) = WarmProgress::shaders(&line) {
-                shaders = Some(counts);
-            }
+            each(&line);
             println!("{line}");
         }
     }
@@ -252,7 +329,7 @@ fn stage_limited(job: Job, c: &Choices, env: &BTreeMap<String, (String,String)>,
     record_child_exit(child.id(),code)?;
     println!("ORLA_EXIT {name} {code}");
     ensure!(exit.success(), "{name} engine process exited with 0x{code:08X}");
-    Ok(shaders)
+    Ok(())
 }
 
 fn cache_probe(c: &Choices, env: &BTreeMap<String, (String,String)>, home: &Path) -> Result<(Option<WarmProgress>, Option<usize>)> {
@@ -488,7 +565,10 @@ fn prepare_pipelines(mode: Warmup, force: bool, c: &Choices, env: &BTreeMap<Stri
 pub(crate) fn run(path: &Path) -> Result<()> {
     let request: Request=toml::from_str(&fs::read_to_string(path).context("reading Aurora request")?)?;
     let c=request.choices()?;
+    let panel=request.panel()?;
     let warmup=request.warmup()?;
+    let list=request.list_path()?;
+    let shipped=request.shipped_path()?;
     let game=Path::new(&c.exe);
     ensure!(game.file_name().is_some_and(|n|n.eq_ignore_ascii_case("game_scarlett_master.exe")),"select game_scarlett_master.exe");
     ensure!(game.is_file(),"selected game executable does not exist");
@@ -503,6 +583,22 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     }
     request.texture_store(&mut env, &home)?;
     env.insert("ORLA_MEMORY_MAX".into(), ("ORLA_MEMORY_MAX".into(), if request.memory_max { "1" } else { "0" }.into()));
+    if request.smooth {
+        env.insert("ORLA_PRESENT_SMOOTH".into(), ("ORLA_PRESENT_SMOOTH".into(), "0.9".into()));
+    }
+    if request.experimental {
+        // Under test: a long list translated by several threads, and the
+        // detailed measurements in the log.
+        for name in ["ORLA_THIN_SPLIT", "ORLA_STATS_LOG"] {
+            env.insert(name.into(), (name.into(), "1".into()));
+        }
+    }
+    if request.hot {
+        // Sampled while playing, with the detailed measurements in the log.
+        for name in ["ORLA_HOT", "ORLA_STATS_LOG"] {
+            env.insert(name.into(), (name.into(), "1".into()));
+        }
+    }
     let language=if request.language=="en" { "en" } else { "pt-BR" };
     env.insert("ORLA_LANGUAGE".into(),("ORLA_LANGUAGE".into(),language.into()));
     env.insert("ORLA_WARMUP".into(),("ORLA_WARMUP".into(),warmup.name().into()));
@@ -512,9 +608,8 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     }
     // The companion is spawned by this supervisor, rather than by the game.
     presence::set_language(language);
-    for (k,on) in [("ORLA_PANEL",request.hud),("ORLA_STARTUP_CARD",request.loading)] {
-        env.insert(k.into(),(k.into(),if on {"1"} else {"0"}.into()));
-    }
+    env.insert("ORLA_PANEL".into(),("ORLA_PANEL".into(),panel.into()));
+    env.insert("ORLA_STARTUP_CARD".into(),("ORLA_STARTUP_CARD".into(),if request.loading {"1"} else {"0"}.into()));
     let evidence=orla_core::session::directory().context("run evidence unavailable")?;
     let settings: BTreeMap<_,_>=env.values().filter(|(k,_)|k.starts_with("ORLA_")||k.starts_with("ORLA_")).cloned().collect();
     fs::write(evidence.join("effective-settings.toml"),toml::to_string_pretty(&settings)?)?;
@@ -522,8 +617,14 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     println!("ORLA_WARMUP {}",warmup.name());
     println!("ORLA_WARM_WORKERS {}",request.warm_workers);
     if request.stage=="resolve" { return Ok(()); }
+    if request.stage=="run" {
+        // What Windows can still commit, before the game takes any: Aurora shows a notice when a long session would run short.
+        println!("{}",pagefile::commit_line(&pagefile::commit_room()));
+    }
+    if let Some(list)=&list { return lists::stage(&request.stage,list,false,&env,&home); }
     presence::custom_activity(&request.details,&request.presence_state);
     let result=(|| -> Result<()> {
+        if let Some(shipped)=&shipped { lists::import_shipped(shipped,&env,&home); }
         let request_path=fs::canonicalize(path)?;
         let control=(request.stage=="run" && request.allow_early_start).then(||request_path.with_file_name("continue-warmup"));
         let mut background=None;
@@ -575,8 +676,191 @@ mod tests {
         assert!(verify_preload(full, Some(1)).is_err());
     }
     fn request()->Request {
-        Request { stage:"resolve".into(), game:"game_scarlett_master.exe".into(),upscaler:"FSR 4".into(),quality:"Quality".into(),output:"auto".into(),allow_early_start:false,cap:60,framegen:false,raytracing:true,motion_blur:false,reuse_texture_mips:false,memory_max:false,hud:false,loading:true,presence:false,prepare:true,borderless:true,skip_intro:false,details:"Em Leonida".into(),presence_state:"Modo história".into(),language:"pt-BR".into(),warmup:String::new(),warm_workers:0,key_menu:String::new(),key_mouse:String::new(),key_hud:String::new(),key_help:String::new() }
+        Request { stage:"resolve".into(), game:"game_scarlett_master.exe".into(),upscaler:"FSR 4".into(),quality:"Quality".into(),output:"auto".into(),allow_early_start:false,cap:60,framegen:false,raytracing:true,motion_blur:false,reuse_texture_mips:false,memory_max:false,smooth:false,experimental:false,hot:false,hud:Hud::Shown(false),loading:true,presence:false,prepare:true,borderless:true,skip_intro:false,details:"Em Leonida".into(),presence_state:"Modo história".into(),language:"pt-BR".into(),warmup:String::new(),warm_workers:0,draw_distance:String::new(),extra:String::new(),key_menu:String::new(),key_mouse:String::new(),key_hud:String::new(),key_help:String::new(),list:String::new(),shipped_list:String::new() }
     }
+    #[test]
+    fn hud_choice_reads_old_booleans_and_names() {
+        const BASE: &str = r#"
+stage = "resolve"
+game = "game_scarlett_master.exe"
+upscaler = "FSR 4"
+quality = "Quality"
+cap = 60
+framegen = false
+raytracing = true
+loading = true
+presence = false
+prepare = true
+borderless = true
+skip_intro = false
+details = "Em Leonida"
+presence_state = "Modo história"
+"#;
+        let panel = |line: &str| toml::from_str::<Request>(&format!("{BASE}{line}
+")).unwrap().panel();
+        assert_eq!(panel("hud = false").unwrap(), "off");
+        assert_eq!(panel("hud = true").unwrap(), "simple");
+        assert_eq!(panel("hud = \"complete\"").unwrap(), "complete");
+        assert_eq!(panel("hud = \"simple\"").unwrap(), "simple");
+        assert_eq!(panel("hud = \"off\"").unwrap(), "off");
+        assert!(panel("hud = \"big\"").is_err());
+        assert!(toml::from_str::<Request>(&format!("{BASE}hud = 3
+")).is_err());
+    }
+
+    #[test]
+    fn performance_sampling_is_optional_in_the_request_file() {
+        const BASE: &str = r#"
+stage = "resolve"
+game = "game_scarlett_master.exe"
+upscaler = "FSR 4"
+quality = "Quality"
+cap = 60
+framegen = false
+raytracing = true
+hud = false
+loading = true
+presence = false
+prepare = true
+borderless = true
+skip_intro = false
+details = "Em Leonida"
+presence_state = "Modo história"
+"#;
+        let old: Request = toml::from_str(BASE).unwrap();
+        assert!(!old.hot);
+        let on: Request = toml::from_str(&format!("{BASE}hot = true\n")).unwrap();
+        assert!(on.hot);
+        let off: Request = toml::from_str(&format!("{BASE}hot = false\n")).unwrap();
+        assert!(!off.hot);
+    }
+
+    #[test]
+    fn draw_distance_and_extra_are_optional_in_the_request_file() {
+        const BASE: &str = r#"
+stage = "resolve"
+game = "game_scarlett_master.exe"
+upscaler = "FSR 4"
+quality = "Quality"
+cap = 60
+framegen = false
+raytracing = true
+hud = false
+loading = true
+presence = false
+prepare = true
+borderless = true
+skip_intro = false
+details = "Em Leonida"
+presence_state = "Modo história"
+"#;
+        let old: Request = toml::from_str(BASE).unwrap();
+        assert!(old.draw_distance.is_empty() && old.extra.is_empty());
+        let set: Request = toml::from_str(&format!("{BASE}draw_distance = \"minimal\"\nextra = \"ORLA_A=1\"\n")).unwrap();
+        assert_eq!(set.draw_distance, "minimal");
+        assert_eq!(set.extra, "ORLA_A=1");
+        assert_eq!(set.choices().unwrap().extra, "ORLA_LOD_SCALE=0.35;ORLA_SMALL_CULL=2.5;ORLA_VEHICLE_LOD_BIAS=0.5;ORLA_A=1");
+    }
+
+    #[test]
+    fn a_bad_extra_switch_stops_the_request() {
+        assert!(request().choices().is_ok());
+        assert!(Request { extra: "ORLA_LOG_FILE=x".into(), ..request() }.choices().is_err());
+        assert!(Request { draw_distance: "far".into(), ..request() }.choices().is_err());
+        assert_eq!(Request { draw_distance: "reduced".into(), ..request() }.choices().unwrap().extra, "ORLA_LOD_SCALE=0.70;ORLA_SMALL_CULL=2.0");
+    }
+
+    #[test]
+    fn a_typed_device_removal_switch_reaches_the_release_settings() {
+        let typed = Request { extra: "ORLA_D3D12_DRED=faults".into(), ..request() };
+        let settings = typed.choices().unwrap().settings(false);
+        assert_eq!(settings.get("ORLA_D3D12_DRED").map(String::as_str), Some("faults"));
+        assert!(!request().choices().unwrap().settings(false).contains_key("ORLA_D3D12_DRED"));
+    }
+
+    #[test]
+    fn list_actions_need_an_absolute_orlalist_path() {
+        let with = |stage: &str, list: &str| Request { stage: stage.into(), list: list.into(), ..request() };
+        assert!(with("import", "C:/lists/a.orlalist").list_path().is_ok());
+        assert!(with("export", "C:\\lists\\A.ORLALIST").list_path().is_ok());
+        assert!(with("import", "").list_path().is_err());
+        assert!(with("export", "").list_path().is_err());
+        assert!(with("run", "C:/lists/a.orlalist").list_path().is_err());
+        assert!(with("import", "lists/a.orlalist").list_path().is_err());
+        assert!(with("import", "C:/lists/a.txt").list_path().is_err());
+        assert!(with("import", "C:/lists/a\n.orlalist").list_path().is_err());
+        assert!(with("import", &format!("C:/{}.orlalist", "a".repeat(1020))).list_path().is_err());
+        assert_eq!(with("resolve", "").list_path().unwrap(), None);
+    }
+
+    #[test]
+    fn included_list_is_only_used_when_preparing() {
+        let with = |stage: &str| Request { stage: stage.into(), shipped_list: "C:/pkg/orla-pipelines.orlalist".into(), ..request() };
+        for stage in ["run", "prepare", "warm"] {
+            assert!(with(stage).shipped_path().unwrap().is_some(), "{stage}");
+        }
+        for stage in ["resolve", "import", "export"] {
+            assert!(with(stage).shipped_path().is_err(), "{stage}");
+        }
+        assert_eq!(Request { stage: "run".into(), ..request() }.shipped_path().unwrap(), None);
+        assert!(Request { shipped_list: "pkg/a.txt".into(), stage: "run".into(), ..request() }.shipped_path().is_err());
+    }
+
+    #[test]
+    fn list_fields_are_optional_in_the_request_file() {
+        const BASE: &str = r#"
+stage = "import"
+game = "game_scarlett_master.exe"
+upscaler = "FSR 4"
+quality = "Quality"
+cap = 60
+framegen = false
+raytracing = true
+hud = false
+loading = true
+presence = false
+prepare = true
+borderless = true
+skip_intro = false
+details = "Em Leonida"
+presence_state = "Modo história"
+"#;
+        let old: Request = toml::from_str(BASE).unwrap();
+        assert!(old.list.is_empty() && old.shipped_list.is_empty());
+        let set: Request = toml::from_str(&format!("{BASE}list = 'C:\\lists\\a.orlalist'\n")).unwrap();
+        assert!(set.choices().is_ok() && set.list_path().unwrap().is_some());
+    }
+
+    /// The list lines exactly as Aurora writes them (a JSON string is a TOML
+    /// basic string); bridge.test.js in design/launcher-concepts pins the
+    /// same two lines.
+    #[test]
+    fn list_lines_as_aurora_writes_them() {
+        const BASE: &str = r#"
+game = "game_scarlett_master.exe"
+upscaler = "FSR 4"
+quality = "Quality"
+cap = 60
+framegen = false
+raytracing = true
+hud = "simple"
+loading = true
+presence = false
+prepare = true
+borderless = true
+skip_intro = false
+details = "Em Leonida"
+presence_state = "Modo história"
+"#;
+        const LIST: &str = r#"list = "C:\\lists\\a.orlalist""#;
+        const SHIPPED: &str = r#"shipped_list = "C:\\pkg\\orla-pipelines.orlalist""#;
+        let import: Request = toml::from_str(&format!("stage = \"import\"{BASE}{LIST}\n")).unwrap();
+        assert_eq!(import.list_path().unwrap(), Some(PathBuf::from(r"C:\lists\a.orlalist")));
+        let prepare: Request = toml::from_str(&format!("stage = \"prepare\"{BASE}{SHIPPED}\n")).unwrap();
+        assert_eq!(prepare.shipped_path().unwrap(), Some(PathBuf::from(r"C:\pkg\orla-pipelines.orlalist")));
+        assert!(prepare.choices().is_ok() && prepare.list_path().unwrap().is_none());
+    }
+
     #[test]
     fn optional_texture_mips_are_scoped_to_the_profile_and_game_child() {
         const KEY: &str = "ORLA_TEXTURE_STORE";

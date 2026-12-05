@@ -27,7 +27,8 @@ mod texstore;
 pub fn flush_texture_cache() {}
 #[cfg(all(windows, feature = "diagnostics"))]
 mod late;
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 mod capture;
 #[cfg(windows)]
 mod compose;
@@ -61,6 +62,8 @@ pub mod frame;
 pub mod framegen;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod indirect_time;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -116,6 +119,8 @@ mod memory;
 #[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
+pub mod slotfree;
+#[cfg(windows)]
 mod soft;
 #[cfg(windows)]
 mod tiles;
@@ -155,7 +160,7 @@ mod texback;
 #[cfg(windows)]
 pub use cores::{title_named_processors, title_names_processors};
 #[cfg(windows)]
-pub use host::{dedicated_vram_mb, on_failure};
+pub use host::on_failure;
 
 /// Whether `switch` is on now, if it is one of those `ORLA_AB` turns on and
 /// off while the title runs (`ab`).

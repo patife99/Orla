@@ -182,24 +182,6 @@ impl Front {
         if self.closed {
             return;
         }
-        // Fast path for empty command lists (e.g. hundreds of boot-time pool
-        // lists created and immediately closed with zero recorded commands):
-        // mark done without allocating a 1+ MB D3D12 `HostList`/CommandAllocator.
-        if let Some(recording) = &self.recording
-            && self.words.len() == 2
-            && (self.words[0] & 0xffff) == RESET
-        {
-            let mut inner = held(&recording.inner);
-            if inner.back == 0 && inner.chunks.is_empty() && !inner.scheduled {
-                inner.closed = true;
-                recording.done.store(true, Release);
-                recording.moved.notify_all();
-                drop(inner);
-                self.words.clear();
-                self.closed = true;
-                return;
-            }
-        }
         self.put(CLOSE, &[]);
         self.closed = true;
         self.hand_over();
@@ -1128,16 +1110,6 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            // Drop any unsubmitted `HostList` (D3D12 command allocator) before
-            // caching the backing shell in `BACKS`, so abandoned recordings do
-            // not hoard hundreds of MB of command allocators.
-            // SAFETY: `inner.back` is exclusively owned by this dropped `Recording`.
-            unsafe {
-                let back = &mut *(inner.back as *mut List);
-                back.host = None;
-                back.earlier.clear();
-                back.gate.clear();
-            }
             const BACKS_MOST: usize = 256;
             let keep = {
                 let mut backs = held(&BACKS);
@@ -1338,6 +1310,7 @@ pub(crate) fn line(frames: f64) {
         crate::bigalloc::KEPT_COUNTS[2].load(Relaxed),
         crate::bigalloc::KEPT_COUNTS[3].load(Relaxed)
     );
+    tracing::info!("list calls translated, the kinds that took the most per frame (number: calls, ms on all threads): {}", op_costs_line(frames));
 }
 
 #[inline]
@@ -1713,9 +1686,39 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, whether the last one
 /// closed it, and how many of them drew or dispatched. Once `left` says so only what must not be lost is done.
+/// Per kind of call (its number in the words): since the last line, calls
+/// translated and the nanoseconds they took on all threads; kept only with
+/// the detailed lines of the log ([`op_costs_line`]).
+static OP_COSTS: [[AtomicU64; 2]; 256] = [const { [const { AtomicU64::new(0) }; 2] }; 256];
+
+/// The call kinds that took the most time, per frame: "number: calls, ms".
+fn op_costs_line(frames: f64) -> String {
+    let mut all: Vec<(usize, u64, u64)> =
+        OP_COSTS.iter().enumerate().map(|(op, c)| (op, c[0].swap(0, Relaxed), c[1].swap(0, Relaxed))).filter(|c| c.1 != 0).collect();
+    all.sort_by(|a, b| b.2.cmp(&a.2));
+    let mut out = String::new();
+    for (op, n, ns) in all.iter().take(14) {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("{op}: {:.0} calls {:.2} ms", *n as f64 / frames, *ns as f64 / 1e6 / frames));
+    }
+    out
+}
+
+/// A call's time goes to its kind.
+#[inline]
+fn op_cost(op: u64, since: std::time::Instant, now: std::time::Instant) {
+    let c = &OP_COSTS[(op as usize).min(255)];
+    c[0].fetch_add(1, Relaxed);
+    c[1].fetch_add((now - since).as_nanos() as u64, Relaxed);
+}
+
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool, u64) {
     let (mut i, mut calls, mut closed, mut work) = (0, 0, false, 0);
     let mut skip = left();
+    let costs = orla_core::logging::stats_enabled();
+    let mut before: Option<(u64, std::time::Instant)> = None;
     #[cfg(windows)]
     let mut state_hold = super::StateHold::acquire(list);
     while i < stream.len() {
@@ -1725,6 +1728,12 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool,
         calls += 1;
         if calls % 64 == 0 {
             skip = left();
+        }
+        if costs {
+            let now = std::time::Instant::now();
+            if let Some((op, since)) = before.replace((op, now)) {
+                op_cost(op, since, now);
+            }
         }
         if op == UPLOAD {
             // SAFETY: made by `allocate_upload`, named once.
@@ -1830,6 +1839,9 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool,
             }
             _ => {}
         }
+    }
+    if let Some((op, since)) = before {
+        op_cost(op, since, std::time::Instant::now());
     }
     (calls, closed, work)
 }

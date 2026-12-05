@@ -10,12 +10,18 @@ marcas Discord/Steam do Simple Icons. A única imagem do Orla anterior reutiliza
 Build atual: `P:\Orla-runtime\releases\Orla-0.2.2\win-unpacked\OrlaLauncher.exe`.
 Mantenha a pasta completa; o executável depende de resources e DLLs ao lado dele.
 Feche uma versão anterior do Orla antes de abrir o novo build.
-O executável nativo do motor é `resources/native/Orla.exe`.
+O pacote leva dois motores com o mesmo nome de arquivo: `resources/native/Orla.exe`, o normal, sem as medições internas, usado para jogar, e `resources/native/diag/Orla.exe`, o de medição, usado só com Medir o desempenho ligado. Se o de medição faltar, o Aurora usa o normal e avisa. O nome é o mesmo para os dois dividirem o cache de pipelines do driver da AMD, que é separado por nome de executável.
 
 Desenvolvimento: `npm ci`, `npm start` (127.0.0.1:4173), `npm run desktop`.
-Compilar o motor: `cargo build --profile diag -p orla --features diagnostics`.
-Copiar target/diag/Orla.exe para P:/Orla-runtime/bin/Orla.exe antes de empacotar.
-Empacotar: `npm run build`. Os caminhos de output/extraResources são deste ambiente.
+Passos para empacotar, nesta ordem, no mesmo checkout:
+0. Opcional, a lista de pipelines incluída: crie a pasta `target\pipelines`, abra o Aurora com `ORLA_ENGINE` apontando para `target\release\Orla.exe` (`npm run desktop`) e use Biblioteca, Exportar lista, salvando nessa pasta como `orla-pipelines.orlalist`. Um motor mais antigo que esta versão recusa o pedido de exportação sem aviso. `cargo clean` apaga a pasta.
+1. `cargo build --release -p orla`: o motor normal, em `target/release/Orla.exe`.
+2. `cargo build --profile diag -p orla --features diagnostics`: o motor de medição, em `target/diag/Orla.exe`.
+3. `npm run build` (em `design/launcher-concepts`). O `prebuild` roda `node engines-check.js` e para o empacotamento com erro se: o motor normal faltar; um dos motores não tiver o carimbo `Orla.stamp` ao lado; os dois carimbos forem diferentes; ou uma pasta empacotada ao lado de `native/Orla.exe` (por exemplo `D3D12`) não tiver a cópia em `native/diag`. Motor de medição ausente e lista de pipelines ausente são só avisos.
+
+O carimbo `Orla.stamp` é escrito pelo `build.rs` do `orla` a cada compilação, ao lado do executável, e guarda uma impressão digital do código-fonte (crates, apps, Cargo.toml e Cargo.lock; sem testes nem arquivos .md). Compilar os dois motores do mesmo checkout dá o mesmo carimbo; a data dos arquivos não conta mais. Se o carimbo faltar ou diferir, recompile o motor apontado na mensagem.
+Se um dia uma pasta como `D3D12` for empacotada ao lado do motor normal (`native/D3D12`), declare também `native/diag/D3D12` em `extraResources`: o motor procura essas pastas ao lado do próprio executável.
+Em desenvolvimento, o Aurora usa o motor de `ORLA_ENGINE`, ou `P:/Orla-runtime/bin/Orla.exe`, para tudo. Os caminhos de output/extraResources são deste ambiente.
 
 ## Integração real
 

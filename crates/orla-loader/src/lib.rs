@@ -28,6 +28,7 @@ mod crash;
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod detail;
+pub mod detour;
 pub mod dualsense;
 pub mod frame_rate;
 pub mod glass_ssr;
@@ -48,6 +49,9 @@ pub mod settings_hook;
 pub mod stream_pump;
 pub mod submit_merge;
 pub mod title_quality;
+pub mod view_pool;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod hot;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -85,6 +89,8 @@ pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
+#[cfg(all(windows, feature = "diagnostics"))]
+pub use hot::sample_hot_spots;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use profile::profile_on_schedule;
 #[cfg(windows)]

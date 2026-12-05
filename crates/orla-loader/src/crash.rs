@@ -934,7 +934,7 @@ fn readable_range(mut start: usize, end: usize, image: Option<usize>) -> Option<
     Some(())
 }
 
-fn read_memory(address: usize, bytes: &mut [u8]) -> bool {
+pub(crate) fn read_memory(address: usize, bytes: &mut [u8]) -> bool {
     // SAFETY: Windows copies into our slice and reports failure for unreadable memory.
     unsafe {
         ReadProcessMemory(

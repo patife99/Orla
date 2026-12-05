@@ -1,4 +1,4 @@
-//! Orla's in-game readouts. The center anchors leave the title's corner HUDs free.
+//! Orla's in-game readouts: the startup card, the start's curtain and the shortcut legend (the FPS panel is `fps_panel`).
 
 use std::sync::Arc;
 
@@ -8,37 +8,30 @@ use egui::{
 };
 use orla_core::hotkeys::{Action, binding};
 
-use super::ui::{Startup, Stats};
+use super::ui::Startup;
 
-const CREAM: Color32 = Color32::from_rgb(255, 242, 229);
-const ROSE: Color32 = Color32::from_rgb(251, 188, 209);
+pub(super) const CREAM: Color32 = Color32::from_rgb(255, 242, 229);
+pub(super) const ROSE: Color32 = Color32::from_rgb(251, 188, 209);
 const DUSK: Color32 = Color32::from_rgba_premultiplied(37, 25, 40, 224);
-const SOFT: Color32 = Color32::from_rgb(225, 208, 223);
-const CAP: Color32 = Color32::from_rgb(81, 54, 76);
-const EDGE: f32 = 22.0;
+pub(super) const SOFT: Color32 = Color32::from_rgb(225, 208, 223);
+pub(super) const CAP: Color32 = Color32::from_rgb(81, 54, 76);
+pub(super) const EDGE: f32 = 22.0;
 
-fn tr<'a>(pt: &'a str, en: &'a str) -> &'a str {
+/// Whether the player's language is English (`ORLA_LANGUAGE=en`).
+pub(super) fn english() -> bool {
     static EN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *EN.get_or_init(|| std::env::var("ORLA_LANGUAGE").is_ok_and(|v| v == "en")) {
-        en
-    } else {
-        pt
-    }
+    *EN.get_or_init(|| std::env::var("ORLA_LANGUAGE").is_ok_and(|v| v == "en"))
 }
 
-fn measured(value: f64, decimals: usize, unit: &str) -> String {
-    if value.is_finite() && value > 0.0 {
-        format!("{value:.decimals$}{unit}")
-    } else {
-        "—".into()
-    }
+pub(super) fn tr<'a>(pt: &'a str, en: &'a str) -> &'a str {
+    if english() { en } else { pt }
 }
 
-fn line(p: &Painter, label: impl Into<String>, size: f32, color: Color32) -> Arc<Galley> {
+pub(super) fn line(p: &Painter, label: impl Into<String>, size: f32, color: Color32) -> Arc<Galley> {
     p.layout_no_wrap(label.into(), FontId::proportional(size), color)
 }
 
-fn canvas(ctx: &egui::Context, id: &'static str) -> Painter {
+pub(super) fn canvas(ctx: &egui::Context, id: &'static str) -> Painter {
     ctx.layer_painter(LayerId::new(Order::Background, Id::new(id)))
         .with_clip_rect(ctx.content_rect())
 }
@@ -60,74 +53,6 @@ pub(super) fn mark(ctx: &egui::Context) -> TextureId {
     let id = texture.id();
     ctx.data_mut(|d| d.insert_temp(key, texture));
     id
-}
-
-pub(crate) fn hud(ctx: &egui::Context, s: &Stats) {
-    let p = canvas(ctx, "orla.telemetry");
-    let screen = ctx.content_rect();
-    let rate = line(&p, measured(s.fps, 1, ""), 22.0, CREAM);
-    let caption = line(&p, tr("FPS reais", "Real FPS"), 11.0, ROSE);
-    let cadence = line(
-        &p,
-        format!(
-            "{}   ·   1% low {}",
-            measured(s.frame_ms, 1, " ms"),
-            measured(s.low1_fps, 1, "")
-        ),
-        13.0,
-        CREAM,
-    );
-    let memory = s.vram_local.map_or_else(
-        || "VRAM —".into(),
-        |(used, _)| format!("VRAM {:.1} GiB", used as f64 / 1_073_741_824.0),
-    );
-    let tail = if let Some(g) = s
-        .generation
-        .filter(|g| g.share > 0.0 && g.presented_fps.is_finite() && g.presented_fps > 0.0)
-    {
-        format!(
-            "{} {}{}",
-            measured(g.presented_fps, 0, ""),
-            tr("exibidos", "displayed"),
-            if g.measured { "" } else { " (est.)" }
-        )
-    } else {
-        format!("GPU {}", measured(s.card_busy, 0, "%"))
-    };
-    let hardware = line(&p, format!("{memory}   ·   {tail}"), 11.5, SOFT);
-    let rate_w = rate.size().x.max(caption.size().x).max(54.0);
-    let details_w = cadence.size().x.max(hardware.size().x);
-    let wide = 70.0 + rate_w + details_w + 16.0;
-    let stacked = wide > screen.width() - EDGE * 2.0;
-    let width = if stacked {
-        (56.0 + rate_w).max(details_w + 26.0)
-    } else {
-        wide
-    };
-    let height = if stacked { 88.0 } else { 51.0 };
-    let r = centered(
-        pos2(screen.center().x, screen.top() + EDGE + height / 2.0),
-        width,
-        height,
-    );
-    p.rect_filled(r, 10, DUSK);
-    let icon = Rect::from_min_size(r.left_top() + vec2(11.0, 9.0), vec2(32.0, 32.0));
-    p.image(
-        mark(ctx),
-        icon,
-        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    let rate_at = r.left_top() + vec2(51.0, 3.0);
-    p.galley(rate_at, rate, CREAM);
-    p.galley(rate_at + vec2(0.0, 28.0), caption, ROSE);
-    let detail_at = if stacked {
-        r.left_top() + vec2(13.0, 49.0)
-    } else {
-        r.left_top() + vec2(70.0 + rate_w, 8.0)
-    };
-    p.galley(detail_at, cadence, CREAM);
-    p.galley(detail_at + vec2(0.0, 19.0), hardware, SOFT);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +110,98 @@ fn columns(keys: &[(Arc<Galley>, Arc<Galley>); LEGEND_KEYS], screen: Rect) -> us
                 .all(|row| row_width(row) <= screen.width() - EDGE * 2.0)
         })
         .unwrap_or(1)
+}
+
+/// Thousands apart, as the launcher writes them.
+fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The curtain's three lines: shaders, pipelines, data read.
+pub(crate) fn curtain_lines(s: &Startup) -> [(&'static str, String); 3] {
+    [
+        (
+            "Shaders",
+            format!("{} {}   \u{b7}   {} {}", count(s.shaders.1), tr("traduzidos", "translated"), count(s.shaders.0), tr("do cache", "cached")),
+        ),
+        (
+            "Pipelines",
+            format!("{} {}   \u{b7}   {} {}", count(s.pipelines_ready), tr("prontos", "ready"), count(s.making), tr("pendentes", "pending")),
+        ),
+        (
+            tr("Dados", "Data"),
+            format!(
+                "{} GB {}   \u{b7}   {:.0} MB/s",
+                format!("{:.2}", s.data as f64 / 1e9).replace('.', tr(",", ".")),
+                tr("lidos", "read"),
+                s.data_per_s / 1e6
+            ),
+        ),
+    ]
+}
+
+/// The start's curtain: the whole picture, from the first present until the
+/// title draws with its shaders and pipelines prepared, so that the window is
+/// never plain black meanwhile. It says what is being loaded.
+pub(crate) fn start_curtain(ctx: &egui::Context, s: &Startup) {
+    const NIGHT: Color32 = Color32::from_rgb(33, 22, 43);
+    const ROW: f32 = 24.0;
+    const LABEL: f32 = 84.0;
+    const WIDE: f32 = 420.0;
+    let p = canvas(ctx, "orla.curtain");
+    let screen = ctx.content_rect();
+    p.rect_filled(screen, 0, NIGHT);
+    let c = screen.center();
+    let top = c.y - 150.0;
+    p.image(
+        mark(ctx),
+        centered(pos2(c.x, top + 40.0), 80.0, 80.0),
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    let title = line(&p, tr("Iniciando o jogo", "Starting the game"), 18.0, CREAM);
+    p.galley(pos2(c.x - title.size().x / 2.0, top + 100.0), title, CREAM);
+    let left = c.x - WIDE / 2.0;
+    let mut y = top + 146.0;
+    for (i, (label, value)) in curtain_lines(s).into_iter().enumerate() {
+        let label = line(&p, label, 12.5, ROSE);
+        let value = line(&p, value, 12.5, CREAM);
+        p.galley(pos2(left, y), label, ROSE);
+        p.galley(pos2(left + LABEL, y), value, CREAM);
+        y += ROW;
+        // Under the pipelines: how many of those known are ready.
+        if i == 1 {
+            let known = s.pipelines_ready.saturating_add(s.making);
+            let share = if known == 0 { 0.0 } else { s.pipelines_ready as f32 / known as f32 };
+            let bar = Rect::from_min_size(pos2(left, y + 2.0), vec2(WIDE, 4.0));
+            p.rect_filled(bar, 2, CAP);
+            if share > 0.0 {
+                p.rect_filled(Rect::from_min_size(bar.min, vec2(WIDE * share.clamp(0.0, 1.0), 4.0)), 2, ROSE);
+            }
+            y += 16.0;
+        }
+    }
+    let seconds = s.elapsed.max(0.0) as u64;
+    let foot = line(
+        &p,
+        format!(
+            "{}   \u{b7}   {}:{:02}",
+            tr("A primeira abertura demora mais; as pr\u{f3}ximas s\u{e3}o r\u{e1}pidas.", "The first start takes longer; the next ones are quick."),
+            seconds / 60,
+            seconds % 60
+        ),
+        12.0,
+        SOFT,
+    );
+    p.galley(pos2(c.x - foot.size().x / 2.0, y + 14.0), foot, SOFT);
 }
 
 pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
@@ -313,6 +330,7 @@ pub(crate) fn shortcut_help(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::ui::Stats;
 
     #[test]
     fn a_quiet_sample_has_no_preparation_overlay() {
@@ -361,18 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_metrics_have_no_unit() {
-        for n in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            for unit in ["", " ms", "%"] {
-                assert_eq!(measured(n, 1, unit), "—");
-            }
-        }
-        assert_eq!(measured(29.94, 1, ""), "29.9");
-        assert_eq!(measured(16.71, 1, " ms"), "16.7 ms");
-        assert_eq!(measured(73.2, 0, "%"), "73%");
-    }
-
-    #[test]
     fn surfaces_tessellate_at_supported_sizes() {
         for size in [
             vec2(300.0, 500.0),
@@ -411,7 +417,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        hud(ctx, &s);
+                        super::super::fps_panel::draw(ctx, &s, crate::overlay::PanelMode::Complete);
                         startup_card(ctx, &loading);
                         shortcut_help(ctx);
                     },

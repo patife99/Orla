@@ -272,9 +272,20 @@ struct Window {
 /// The most records clamped in one pass ([`windows`]).
 const WINDOW_MOST: u64 = 64;
 
+/// How many records a window walked `step` bytes apart takes when `left`
+/// bytes of the copy remain from its first record: twice the last
+/// window's (16 after a single record), [`WINDOW_MOST`] at most, and whole
+/// records only. `None` when not even one step is left: the clamp copies
+/// `step` bytes of each record, so it would read past the copy.
+fn window_records(left: u64, step: u64, before: u32) -> Option<u32> {
+    let fit = left.checked_div(step)?.min(WINDOW_MOST) as u32;
+    let wanted = if before == 1 { 16 } else { before.saturating_mul(2) };
+    (fit > 0).then(|| wanted.min(fit).max(1))
+}
+
 /// Whether indirect draws that read record after record of one argument
-/// buffer are clamped a window at a time (`ORLA_INDIRECT_WINDOW=1`; off
-/// by default).
+/// buffer are clamped a window at a time. It is always on and has no
+/// switch.
 ///
 /// The title issues its mesh draws one record per call, each from the next
 /// slot of the same argument buffer: 3,460 a frame in gameplay, and before
@@ -283,10 +294,12 @@ const WINDOW_MOST: u64 = 64;
 /// the timing run of the lit scene (run 79) a shadow draw of next to
 /// nothing cost 14-16 microseconds, 4,126 records a frame.
 ///
-/// With the switch, when a draw asks for a record a short step after the
+/// When a draw asks for a record a short step after the
 /// one drawn before, the clamp takes that record and the ones that step
 /// apart after it (16, then twice as many each time, [`WINDOW_MOST`] at
-/// most, never past the buffer) into
+/// most, never past the buffer: a record with less than a step left before
+/// the copy's end opens no window and is clamped alone, by its stride,
+/// [`window_records`]) into
 /// the list's scratch buffer in one pass, and the draws that follow read
 /// their record there with no pass of ours and no barrier (the scratch
 /// buffer stays readable as arguments until the next clamp), until one of
@@ -352,6 +365,39 @@ fn clamp_mode(setting: Option<&str>) -> ClampMode {
         Some("0") | Some("off") => ClampMode::Never,
         Some("auto") => ClampMode::AfterStartup,
         _ => ClampMode::Always,
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{WINDOW_MOST, window_records};
+
+    /// A window takes whole records only, and none when not one fits.
+    #[test]
+    fn a_window_takes_only_whole_records() {
+        assert_eq!(WINDOW_MOST, 64);
+        assert_eq!(window_records(31, 32, 1), None);
+        assert_eq!(window_records(0, 32, 8), None);
+        assert_eq!(window_records(100, 0, 1), None);
+        assert_eq!(window_records(32, 32, 1), Some(1));
+        assert_eq!(window_records(63, 32, 16), Some(1));
+        assert_eq!(window_records(32 * 1000, 32, 1), Some(16));
+        assert_eq!(window_records(32 * 1000, 32, 16), Some(32));
+        assert_eq!(window_records(32 * 1000, 32, 64), Some(64));
+        assert_eq!(window_records(32 * 10, 32, 16), Some(10));
+    }
+
+    /// Whatever the window takes ends inside the copy.
+    #[test]
+    fn a_window_never_ends_past_the_copy() {
+        for left in [0u64, 1, 31, 32, 33, 95, 96, 1000, 4096] {
+            for before in [1u32, 2, 16, 64, u32::MAX] {
+                if let Some(records) = window_records(left, 32, before) {
+                    assert!(u64::from(records) * 32 <= left, "left {left} before {before}");
+                    assert!(records >= 1 && u64::from(records) <= WINDOW_MOST);
+                }
+            }
+        }
     }
 }
 
@@ -787,16 +833,24 @@ pub(crate) fn take_frame() -> Vec<String> {
     std::mem::take(&mut *FRAME.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// The draws dropped since [`take_dropped`].
+/// The draws dropped since the start; it only grows.
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn dropped_now() -> u64 {
     DROPPED.load(Ordering::Relaxed)
 }
 
 /// Draws, mesh dispatches and dispatches recorded but not run on the host
-/// (no host pipeline) since the last call.
+/// (no host pipeline) since the last call. [`DROPPED`] itself is left to
+/// grow, for the panel to read as well.
 pub(crate) fn take_dropped() -> u64 {
-    DROPPED.swap(0, Ordering::Relaxed)
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    grown(&DROPPED, &SEEN)
+}
+
+/// What `total` grew by since the last call with `seen`, which then holds it.
+fn grown(total: &AtomicU64, seen: &AtomicU64) -> u64 {
+    let now = total.load(Ordering::Relaxed);
+    now.saturating_sub(seen.swap(now, Ordering::Relaxed))
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
@@ -1609,20 +1663,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         if host.copied_tabled(index, frame) {
             return None;
         }
-        let handle = heap.handle(index)?;
-        // If the buffer's title memory was unmapped by the title's streamer,
-        // unmake the descriptor slot and drop it from `BufferSweep.ranges` so
-        // dead multi-GB loose windows are not kept pinned and refreshed forever.
-        if let Some(peek) = crate::descriptor::view(handle)
-            && let Some((address, len)) = crate::descriptor::host::buffer_range(&peek)
-            && len > 0
-            && crate::texture::mapped_bytes(address as *const u8, len.min(256 << 10) as usize) == 0
-            && (len <= (256 << 10) || crate::texture::mapped_bytes(address as *const u8, len as usize) == 0)
-        {
-            host.buffer_slot_gone(index);
-            return None;
-        }
-        let view = host.mirror_for_pass(index, handle)?;
+        let view = host.mirror_for_pass(index, heap.handle(index)?)?;
         // The copy the slot shows (`buffer_copy`), not the one the
         // view's range alone would find.
         let (shadow, address, len) = crate::descriptor::host::buffer_copy(&view)?;
@@ -2560,6 +2601,8 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        #[cfg(feature = "diagnostics")]
+        let _timed = crate::indirect_time::BindTimer::start();
         #[cfg(feature = "diagnostics")]
         self.watch_tables.clear();
         // A pass of ours since the last draw (a depth plane drawn for a
@@ -6593,6 +6636,8 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        #[cfg(feature = "diagnostics")]
+        let mut lap = crate::indirect_time::Lap::start();
         // Skip before the argument clamp can mutate the indirect buffer.
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -6620,6 +6665,8 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Pipeline);
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the
@@ -6691,6 +6738,8 @@ impl State {
                 );
             });
         }
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Find);
         // Optional direct indirect execution (`ORLA_INDIRECT_CLAMP=0` or `auto`
         // after startup): skips clamp compute passes and scratch UAV barriers when
         // `split == 1` and arguments are 4-byte aligned within `args`.
@@ -6699,6 +6748,8 @@ impl State {
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4);
             }
+            #[cfg(feature = "diagnostics")]
+            lap.to(crate::indirect_time::Step::Refresh);
             if list.first_use(1 << 62 | std::sync::Arc::as_ptr(&args) as usize) {
                 list.keep(&args.buffer);
             }
@@ -6710,6 +6761,8 @@ impl State {
         // One record without a count: clamped in a batch.
         let batch = if direct.is_none() && split == 1 && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
+            #[cfg(feature = "diagnostics")]
+            lap.to(crate::indirect_time::Step::Refresh);
             self.batched(list, &args, arguments, kind)
         } else {
             None
@@ -6762,19 +6815,25 @@ impl State {
                             && step <= 256
                             && step % 4 == 0
                             && (w.records == 1 || step == u64::from(w.step));
-                        if walks {
-                            let fit = (args.left(arguments) / step).min(WINDOW_MOST) as u32;
-                            (step as u32, (if w.records == 1 { 16 } else { w.records * 2 }).min(fit).max(1))
+                        if !walks {
+                            (stride, max)
+                        } else if let Some(records) = window_records(args.left(arguments), step, w.records) {
+                            (step as u32, records)
                         } else {
+                            once!("an indirect window would have read past its copy: the record is clamped alone, by its stride");
                             (stride, max)
                         }
                     }
                     _ => (stride, max),
                 };
+                #[cfg(feature = "diagnostics")]
+                lap.to(crate::indirect_time::Step::Clamp);
                 args.refresh(list, arguments, len.max(u64::from(step) * u64::from(records)));
                 if let Some((s, at)) = &counter {
                     s.refresh(list, *at, 4);
                 }
+                #[cfg(feature = "diagnostics")]
+                lap.to(crate::indirect_time::Step::Refresh);
                 // Bounded first: the clamp binds a compute pipeline of its
                 // own and copies clamped active records into a scratch
                 // buffer at offset 0.
@@ -6805,12 +6864,18 @@ impl State {
                 (bounded, 0)
             }
         };
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Clamp);
+        #[cfg(feature = "diagnostics")]
+        let bound = crate::indirect_time::bind_ns();
         let ran = match kind {
             DRAW | INDEXED => self.prepare_with(list, p, kind == INDEXED, false),
             MESH => self.prepare_with(list, p, false, true),
             DISPATCH => self.bind(list, p, true),
             _ => false,
         };
+        #[cfg(feature = "diagnostics")]
+        lap.to_prepared(bound);
         if !ran {
             why("prepare failed");
             return false;
@@ -6827,11 +6892,17 @@ impl State {
             &p.name,
             crate::flashrec::Exec { pipeline: p.pso.as_raw() as usize, kind, stride, max, arguments },
         );
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Notes);
         if kind == MESH {
             self.mesh_scissor(list, true);
         }
         #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Prepare);
+        #[cfg(feature = "diagnostics")]
         let rt = if kind == DISPATCH { self.rt_begin(list, p) } else { None };
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Notes);
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -6844,6 +6915,8 @@ impl State {
                 counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
             )
         };
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::Driver);
         #[cfg(feature = "diagnostics")]
         list.rt_end(rt);
         if kind == MESH {
@@ -6875,6 +6948,8 @@ impl State {
         } else {
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.to(crate::indirect_time::Step::After);
         true
     }
 }
@@ -7957,6 +8032,22 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+
+    /// The dropped draws keep growing; each reader gets what came since its
+    /// own last look.
+    #[test]
+    fn dropped_draws_are_read_without_going_back_to_nothing() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let (total, seen) = (AtomicU64::new(0), AtomicU64::new(0));
+        total.fetch_add(12, Relaxed);
+        let panel = total.load(Relaxed);
+        total.fetch_add(3, Relaxed);
+        assert_eq!(super::grown(&total, &seen), 15);
+        total.fetch_add(2, Relaxed);
+        assert_eq!(total.load(Relaxed) - panel, 5);
+        assert_eq!(super::grown(&total, &seen), 2);
+        assert_eq!(super::grown(&total, &seen), 0);
+    }
 
     /// A table differing from another only in the slots the shader reads as
     /// constant buffers has another key and the same shape; one differing

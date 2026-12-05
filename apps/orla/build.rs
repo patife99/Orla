@@ -7,6 +7,8 @@
 //! 2. Compresses the bundled FidelityFX and Streamline DLLs with `zlib-rs`
 //!    (level 9) into `OUT_DIR` and generates `bundled_dlls.rs`, shrinking the
 //!    standalone single-file executable while verifying integrity via BLAKE3.
+//! 3. Writes `Orla.stamp` beside the executable: a fingerprint of the source
+//!    it is built from, so packaging can refuse two engines of different source.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -93,6 +95,86 @@ fn emit_array(out: &mut String, const_name: &str, entries: &[PackedEntry]) {
     let _ = writeln!(out, "];");
 }
 
+/// Folders and files whose content decides what the engine is built from.
+const STAMP_SOURCES: [&str; 4] = ["../../crates", "../../apps", "../../Cargo.toml", "../../Cargo.lock"];
+const STAMP_SKIP_DIRS: [&str; 5] = ["target", "tests", "benches", "node_modules", ".git"];
+
+fn collect_source(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if path.is_file() {
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            out.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir() && STAMP_SKIP_DIRS.iter().any(|d| name == *d) {
+            continue;
+        }
+        collect_source(&entry.path(), out)?;
+    }
+    Ok(())
+}
+
+/// Registers every stamp source for rerun before any of them is read, so a walk that fails
+/// part way still leaves the build script watching all of them.
+fn watch_stamp_sources() {
+    for source in STAMP_SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
+}
+
+/// BLAKE3 over the sorted source files, paths and content with carriage returns removed
+/// so a checkout with Windows line endings gives the same fingerprint.
+fn source_fingerprint(manifest_dir: &Path) -> std::io::Result<String> {
+    let mut files = Vec::new();
+    for source in STAMP_SOURCES {
+        collect_source(&manifest_dir.join(source), &mut files)?;
+    }
+    files.sort();
+    let mut hasher = blake3::Hasher::new();
+    for file in &files {
+        let relative = file.strip_prefix(manifest_dir).unwrap_or(file);
+        hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        let content: Vec<u8> = std::fs::read(file)?.into_iter().filter(|b| *b != b'\r').collect();
+        hasher.update(&(content.len() as u64).to_le_bytes());
+        hasher.update(&content);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Writes the stamp into the profile folder that holds the executable (`OUT_DIR` is three levels below it).
+/// A failure only warns, and removes the old stamp so the packaging check reports it missing
+/// instead of trusting a stamp that no longer matches the source.
+fn write_stamp(manifest_dir: &Path, out_dir: &Path) {
+    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+        println!("cargo:warning=build stamp not written: unexpected OUT_DIR {}", out_dir.display());
+        return;
+    };
+    let result = source_fingerprint(manifest_dir).and_then(|hash| {
+        let text = format!("orla-build-stamp 1 {hash}
+");
+        let path = profile_dir.join("Orla.stamp");
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        std::fs::write(&path, text)
+    });
+    if let Err(e) = result {
+        println!("cargo:warning=build stamp not written: {e}");
+        remove_stamp(profile_dir);
+    }
+}
+
+fn remove_stamp(profile_dir: &Path) {
+    match std::fs::remove_file(profile_dir.join("Orla.stamp")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => println!("cargo:warning=old build stamp could not be removed: {e}"),
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
@@ -104,10 +186,17 @@ fn main() {
         // runs BEFORE `d3d12.dll` loads and reads `D3D12SDKVersion`.
         println!("cargo:rustc-link-arg-bin=Orla=/DELAYLOAD:d3d12.dll");
         println!("cargo:rustc-link-arg-bin=Orla=delayimp.lib");
+        // Debug builds (the test profile) give the command line parser frames
+        // that fill the default 1 MiB stack; more commands made it overflow.
+        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg-bin=Orla=/STACK:8388608");
+        }
     }
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    watch_stamp_sources();
+    write_stamp(&manifest_dir, &out_dir);
 
     let ffx = pack_group(&manifest_dir, &out_dir, "ffx", FIDELITYFX_DIR, &FIDELITYFX_FILES);
     let sl = pack_group(&manifest_dir, &out_dir, "sl", STREAMLINE_DIR, &STREAMLINE_FILES);

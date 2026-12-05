@@ -600,6 +600,10 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Loop headers whose own count raises their limit past [`Self::loop_cap`]
+    /// (`ORLA_COUNTED_LOOPS=1`, `super::counted`): the passes by IR block.
+    /// Empty with the switch off.
+    own_counts: HashMap<usize, u32>,
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -919,7 +923,10 @@ impl<'a> Lower<'a> {
                     || !x.st.wide.is_empty();
                 if !crosses && (s.lds_dwords == 0 || group <= 32) {
                     wave = 32;
-                } else {
+                } else if host_max_wave() == 32 {
+                    // Two 32-lane waves standing in for one 64-lane wave are for a host that
+                    // cannot run 64; with the relaxed switch on a host that can, a program
+                    // that crosses halves keeps its 64-lane waves.
                     // (Groups of several console waves too: each console wave is two host
                     // waves, which exchange through their own pair of dwords.)
                     // LDS the console shares within its one wave without barriers: split into
@@ -1243,6 +1250,7 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            own_counts: HashMap::new(),
         }
     }
 
@@ -1954,6 +1962,25 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        // Loops that count to a number in the code keep that count as their limit
+        // (`ORLA_COUNTED_LOOPS=1`).
+        if super::counted::counted_loops() {
+            let headers: Vec<usize> = order
+                .iter()
+                .copied()
+                .filter(|b| self.counters.contains_key(b))
+                .collect();
+            let cap = self.loop_cap();
+            let (own, found) = super::counted::own_counts(
+                p,
+                &headers,
+                |h, q| self.block[q].is_some() && self.rpo[h] <= self.rpo[q],
+                |b| self.block[b].is_some(),
+                cap,
+            );
+            super::counted::note(found);
+            self.own_counts = own;
         }
         self.cur = self.s.entry;
         self.find_sections();

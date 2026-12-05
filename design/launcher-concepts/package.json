@@ -1,14 +1,15 @@
 {
   "name": "orla-aurora",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "Orla Aurora desktop launcher",
   "scripts": {
     "start": "node server.js",
     "desktop": "electron .",
-    "check": "node --check app.js && node --check engine.js && node --check desktop.js",
+    "check": "node --check app.js && node --check engine.js && node --check tweaks.js && node --check desktop.js && node --check engines-check.js && node --check radeon.js",
+    "prebuild": "node engines-check.js",
     "build": "electron-builder --win --dir",
-    "test": "node --test bridge.test.js steam.test.js community-client.test.js community-link.test.js community-ui.test.js updater.test.js update-lifecycle.test.js updater-ui.test.js"
+    "test": "node --test bridge.test.js tweaks.test.js steam.test.js community-client.test.js community-link.test.js community-ui.test.js updater.test.js update-lifecycle.test.js updater-ui.test.js welcome-ui.test.js radeon.test.js engines-check.test.js packaging.test.js launch.test.js texts.test.js launch-ui.test.js pipeline-list.test.js"
   },
   "dependencies": {
     "gsap": "3.15.0"
@@ -33,7 +34,9 @@
       "desktop.js",
       "preload.js",
       "server.js",
+      "tweaks.js",
       "community-client.js",
+      "radeon.js",
       "community-link.js",
       "community-ui.js",
       "updater.js",
@@ -55,8 +58,16 @@
     ],
     "extraResources": [
       {
-        "from": "../../target/diag/Orla.exe",
+        "from": "../../target/release/Orla.exe",
         "to": "native/Orla.exe"
+      },
+      {
+        "from": "../../target/diag/Orla.exe",
+        "to": "native/diag/Orla.exe"
+      },
+      {
+        "from": "../../target/pipelines/orla-pipelines.orlalist",
+        "to": "pipelines/orla-pipelines.orlalist"
       },
       {
         "from": "../../LICENSE",

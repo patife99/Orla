@@ -329,7 +329,7 @@ if ($Nvidia) {
     $settings.ORLA_RELAY_COPY = '0'
     $settings.ORLA_TITLE_CBV_ALIGN = 'all'; $settings.ORLA_TITLE_RING_PAGES = '96'
     $settings.ORLA_CARD_BUFFERS_MIN_KB = '64'
-    $settings.ORLA_CARD_WINDOWS_MB = '0'
+    $settings.ORLA_CARD_BUFFERS_MB = '1536'; $settings.ORLA_CARD_WINDOWS_MB = '0'
     $settings.ORLA_RIPE_BLOCKS = '0'; $settings.ORLA_SYNC_FINE = '1'
     $settings.ORLA_WC_NO_BACK = '1'; $settings.ORLA_WC_NO_BACK_MIN_KB = '1024'
     $settings.ORLA_NONCOHERENT_NO_BACK = '1'

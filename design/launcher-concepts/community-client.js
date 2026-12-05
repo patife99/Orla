@@ -69,12 +69,12 @@ function createCommunity({home,fetchImpl=fetch,vault=defaultVault(),now=Date.now
   function linked(){try{return !!token();}catch{return false;}}
   // The full report (machine and settings) is consent version 2: an older yes is asked again.
   function agreed(){return state.optIn===true&&state.consentVersion===2;}
-  function status(){const active=linked();return {linked:active,optIn:active&&agreed(),consentOutdated:active&&state.optIn===true&&!agreed(),secureStorage:!!vault,expiresAt:active?state.expiresAt:null,lastReport:state.lastReport||null,service:SERVICE,invite:INVITE,link:browserLink.status()};}
+  function status(){const active=linked();return {linked:active,optIn:active&&agreed(),reports:state.reports!==false,consentOutdated:active&&state.optIn===true&&!agreed(),secureStorage:!!vault,expiresAt:active?state.expiresAt:null,lastReport:state.lastReport||null,service:SERVICE,invite:INVITE,link:browserLink.status()};}
   async function request(route,input,auth){let response;try{response=await fetchImpl(SERVICE+route,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify(input)});}catch{throw new ApiError('community_unavailable',502);}
     let value;try{value=await response.json();}catch{throw new ApiError('community_unavailable',502);}
     if(!response.ok){const known={invalid_pair_code:'community_invalid_code',unauthorized:'community_not_linked',rate_limited:'community_rate_limited',oauth_not_configured:'community_oauth_unavailable',pairing_busy:'community_rate_limited',invalid_device_secret:'community_link_expired',invalid_device_request:'community_link_expired'};throw new ApiError(known[value.error]||'community_unavailable',response.status);}return value;
   }
-  function saveCredential(value,linkState={status:'complete',error:null}){const previous=state;state={...state,credential:vault.seal(value.token),expiresAt:value.expiresAt,optIn:false,consentSince:null,browserLink:linkState};try{save();}catch(error){state=previous;throw error;}}
+  function saveCredential(value,linkState={status:'complete',error:null}){const previous=state;state={...state,credential:vault.seal(value.token),expiresAt:value.expiresAt,...granted(state.reports!==false),browserLink:linkState};try{save();}catch(error){state=previous;throw error;}}
   const browserLink=createBrowserLink({request,vault,read:()=>state.browserLink,write:value=>{const previous=state.browserLink;state.browserLink=value;try{save();}catch(error){state.browserLink=previous;throw error;}},complete:saveCredential,isLinked:linked,service:SERVICE,now});
   async function pair(code){if(!vault)throw new ApiError('community_secure_storage',409);if(typeof code!=='string'||!/^[A-Fa-f0-9]{20}$/.test(code.trim()))throw new ApiError('community_invalid_code',400);
     if(['pending','starting'].includes(browserLink.status().status))await browserLink.cancel();
@@ -84,7 +84,10 @@ function createCommunity({home,fetchImpl=fetch,vault=defaultVault(),now=Date.now
   async function startLink(){const authorizationUrl=await browserLink.start();return{...status(),authorizationUrl};}
   async function cancelLink(){await browserLink.cancel();return status();}
   function linkBrowser(){return{...status(),authorizationUrl:browserLink.browserUrl()};}
-  function consent(value){if(typeof value!=='boolean')throw new ApiError('invalid_config',400);if(value)token();state.optIn=value;state.consentVersion=value?2:null;state.consentSince=value?new Date(now()).toISOString():null;save();return status();}
+  // What a yes or a no to the reports stores. The first-run notice shows the choice, on unless turned off;
+  // nothing is sent before an account is linked, and a link made after a no stays silent.
+  function granted(yes){return {optIn:yes,consentVersion:yes?2:null,consentSince:yes?new Date(now()).toISOString():null};}
+  function consent(value){if(typeof value!=='boolean')throw new ApiError('invalid_config',400);state={...state,reports:value,...granted(value&&linked())};save();return status();}
   async function preview(run){return summarize(run,home,state.seed);}
   async function send(run){if(!agreed())throw new ApiError('community_consent_required',409);const auth=token();if(busy)throw new ApiError('community_busy',409);busy=true;
     try{const report=await preview(run);if(state.sent.includes(report.runId))return {accepted:true,duplicate:true};if(!agreed())throw new ApiError('community_consent_required',409);

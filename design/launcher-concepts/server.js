@@ -12,7 +12,7 @@ const files=new Map([
   ['/',['index.html','text/html; charset=utf-8']],['/index.html',['index.html','text/html; charset=utf-8']],
   ['/style.css',['style.css','text/css; charset=utf-8']],['/gta-direction.css',['gta-direction.css','text/css; charset=utf-8']],
   ['/launcher.css',['launcher.css','text/css; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],
-  ['/i18n.js',['i18n.js','text/javascript; charset=utf-8']],
+  ['/i18n.js',['i18n.js','text/javascript; charset=utf-8']],['/tweaks.js',['tweaks.js','text/javascript; charset=utf-8']],
   ['/components.js',['components.js','text/javascript; charset=utf-8']],['/components.css',['components.css','text/css; charset=utf-8']],
   ['/gamepad.js',['gamepad.js','text/javascript; charset=utf-8']],
   ['/community-ui.js',['community-ui.js','text/javascript; charset=utf-8']],
@@ -55,6 +55,7 @@ const server=http.createServer(async(req,res)=>{
       }
       if(route==='/api/config')return json(res,200,{config:bridge.saveConfig(value)});
       if(route==='/api/run'){if(updatePending)throw new ApiError('update_applying',409);return json(res,202,{run:bridge.start(value.stage)});}
+      if(route==='/api/pipelines'){if(updatePending)throw new ApiError('update_applying',409);return json(res,202,{run:bridge.pipelines(value)});}
       if(route==='/api/stop')return json(res,202,{run:bridge.stop()});
       if(route==='/api/continue')return json(res,202,{run:bridge.continueWarmup()});
       if(route==='/api/open-logs')return json(res,200,bridge.openLogs(value.id));

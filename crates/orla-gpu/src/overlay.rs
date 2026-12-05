@@ -5,8 +5,9 @@
 //!
 //! `ORLA_OVERLAY` (on unless `0`): with it off neither shows, and F1/F3
 //! do nothing.
-//! - F3 shows and hides the HUD, and remembers its open/closed state across
-//!   restarts in `overlay.txt` (`ORLA_PANEL=1` or `0` overrides it).
+//! - F3 cycles the FPS panel (simple, complete, off), and remembers the mode
+//!   across restarts as `hud_mode` in `overlay.txt` (`ORLA_PANEL=simple`,
+//!   `complete` or `off`, or `1` or `0`, overrides it).
 //! - F1 opens and closes the menu (Esc closes it too). While it is open it
 //!   has the keyboard and the mouse: the title gets neither (the window's
 //!   input messages stop at our window procedure, [`input::message`], and
@@ -25,10 +26,12 @@ pub mod picker;
 #[cfg(all(test, feature = "diagnostics"))]
 mod shots;
 pub(crate) mod ui;
+mod fps_panel;
 mod orla;
+pub mod upscaling;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 /// Whether the overlay is there at all (`ORLA_OVERLAY`, on unless `0`).
 pub(crate) fn enabled() -> bool {
@@ -85,8 +88,8 @@ pub(crate) fn save(key: &str, value: &str) {
     }
 }
 
-/// The HUD is shown.
-static HUD: AtomicBool = AtomicBool::new(false);
+/// The FPS panel's mode ([`PanelMode`] as a number).
+static PANEL: AtomicU8 = AtomicU8::new(0);
 /// The menu is open (and has the input).
 static MENU: AtomicBool = AtomicBool::new(false);
 /// A small, persistent legend. Hidden only when its own shortcut is pressed.
@@ -99,31 +102,107 @@ pub(crate) fn toggle_help() {
     tracing::info!(shown, key = orla_core::hotkeys::binding(orla_core::hotkeys::Action::Help).label, "overlay: shortcut legend");
 }
 
-/// Resolves whether the F3 HUD starts shown: explicit `ORLA_PANEL` env var
-/// wins; otherwise falls back to the persisted `hud_shown` setting in
-/// `overlay.txt` (default off on first run).
-fn hud_initial_state(env_panel: Option<&std::ffi::OsStr>, saved_shown: Option<&str>) -> bool {
-    if let Some(v) = env_panel {
-        return !matches!(v.to_string_lossy().trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false");
-    }
-    saved_shown.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+/// What the FPS panel (F3) shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PanelMode {
+    Off = 0,
+    /// The rate, the frame time, the sizes, the upscaler and frame generation.
+    Simple = 1,
+    /// Simple, and the lows, the card's load, the copies and the video memory.
+    Complete = 2,
 }
 
-fn hud_at_start() {
+impl PanelMode {
+    /// The word it is saved and asked for by.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            PanelMode::Off => "off",
+            PanelMode::Simple => "simple",
+            PanelMode::Complete => "complete",
+        }
+    }
+
+    /// The mode a name stands for (case and surrounding space do not count).
+    pub(crate) fn parse(name: &str) -> Option<PanelMode> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(PanelMode::Off),
+            "simple" => Some(PanelMode::Simple),
+            "complete" => Some(PanelMode::Complete),
+            _ => None,
+        }
+    }
+
+    /// What F3 goes to: simple, complete, off, simple again.
+    pub(crate) fn next(self) -> PanelMode {
+        match self {
+            PanelMode::Off => PanelMode::Simple,
+            PanelMode::Simple => PanelMode::Complete,
+            PanelMode::Complete => PanelMode::Off,
+        }
+    }
+
+    fn from_u8(v: u8) -> PanelMode {
+        match v {
+            1 => PanelMode::Simple,
+            2 => PanelMode::Complete,
+            _ => PanelMode::Off,
+        }
+    }
+}
+
+/// How the FPS panel starts: an explicit `ORLA_PANEL` wins (`""`, `0`, `off`
+/// or `false` are off, `complete` is complete, anything else is simple);
+/// otherwise the saved `hud_mode`; otherwise the older saved `hud_shown`
+/// (`1`, `on` or `true` are simple); otherwise off.
+fn panel_initial_mode(
+    env_panel: Option<&std::ffi::OsStr>,
+    saved_mode: Option<&str>,
+    saved_shown: Option<&str>,
+) -> PanelMode {
+    if let Some(v) = env_panel {
+        let v = v.to_string_lossy().trim().to_ascii_lowercase();
+        return match v.as_str() {
+            "" | "0" | "off" | "false" => PanelMode::Off,
+            "complete" => PanelMode::Complete,
+            _ => PanelMode::Simple,
+        };
+    }
+    if let Some(mode) = saved_mode.and_then(PanelMode::parse) {
+        return mode;
+    }
+    if saved_shown.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")) {
+        return PanelMode::Simple;
+    }
+    PanelMode::Off
+}
+
+fn panel_at_start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let env = std::env::var_os("ORLA_PANEL");
-        let saved_val = saved("hud_shown");
-        if hud_initial_state(env.as_deref(), saved_val.as_deref()) {
-            HUD.store(true, Relaxed);
-        }
+        let mode = panel_initial_mode(env.as_deref(), saved("hud_mode").as_deref(), saved("hud_shown").as_deref());
+        PANEL.store(mode as u8, Relaxed);
     });
 }
 
-/// Whether the compact HUD is shown.
+/// The FPS panel's mode (off while the overlay is off).
+pub(crate) fn panel_mode() -> PanelMode {
+    panel_at_start();
+    if enabled() { PanelMode::from_u8(PANEL.load(Relaxed)) } else { PanelMode::Off }
+}
+
+/// Whether the FPS panel is shown.
 pub(crate) fn hud_shown() -> bool {
-    hud_at_start();
-    enabled() && HUD.load(Relaxed)
+    panel_mode() != PanelMode::Off
+}
+
+/// Keeps `mode` for the next start: `hud_mode`, and `hud_shown` for older
+/// builds.
+fn save_panel_mode(mode: PanelMode) {
+    save("hud_mode", mode.name());
+    save("hud_shown", if mode == PanelMode::Off { "0" } else { "1" });
+    tracing::info!(mode = mode.name(), "overlay: the FPS panel (F3)");
 }
 
 /// Whether the menu is open.
@@ -138,20 +217,22 @@ pub fn captured() -> bool {
     MENU.load(Relaxed) || picker::is_open()
 }
 
-/// Sets the F3 HUD visibility and persists it to `overlay.txt` across restarts.
-pub(crate) fn set_hud(shown: bool) {
-    hud_at_start();
-    if HUD.swap(shown, Relaxed) != shown {
-        save("hud_shown", if shown { "1" } else { "0" });
-        tracing::info!(shown, "overlay: the HUD (F3)");
+/// Sets the FPS panel's mode and keeps it for the next start.
+pub(crate) fn set_panel_mode(mode: PanelMode) {
+    panel_at_start();
+    if PANEL.swap(mode as u8, Relaxed) != mode as u8 {
+        save_panel_mode(mode);
     }
 }
 
-pub(crate) fn toggle_hud() {
-    hud_at_start();
-    let shown = !HUD.fetch_xor(true, Relaxed);
-    save("hud_shown", if shown { "1" } else { "0" });
-    tracing::info!(shown, "overlay: the HUD (F3)");
+/// F3: the next mode (simple, complete, off). One atomic step: the window
+/// thread and the present thread's poll may both press it.
+pub(crate) fn cycle_panel() {
+    panel_at_start();
+    let step = |v: u8| Some(PanelMode::from_u8(v).next() as u8);
+    if let Ok(was) = PANEL.fetch_update(Relaxed, Relaxed, step) {
+        save_panel_mode(PanelMode::from_u8(was).next());
+    }
 }
 
 pub(crate) fn set_menu(open: bool) {
@@ -225,12 +306,37 @@ mod tests {
     }
 
     #[test]
-    fn hud_visibility_persists_with_env_override() {
+    fn panel_mode_parses_and_cycles() {
+        assert_eq!(PanelMode::parse("simple"), Some(PanelMode::Simple));
+        assert_eq!(PanelMode::parse(" Complete "), Some(PanelMode::Complete));
+        assert_eq!(PanelMode::parse("off"), Some(PanelMode::Off));
+        assert_eq!(PanelMode::parse("big"), None);
+        assert_eq!(PanelMode::Off.next(), PanelMode::Simple);
+        assert_eq!(PanelMode::Simple.next(), PanelMode::Complete);
+        assert_eq!(PanelMode::Complete.next(), PanelMode::Off);
+        for m in [PanelMode::Off, PanelMode::Simple, PanelMode::Complete] {
+            assert_eq!(PanelMode::parse(m.name()), Some(m));
+            assert_eq!(PanelMode::from_u8(m as u8), m);
+        }
+        assert_eq!(PanelMode::from_u8(200), PanelMode::Off);
+    }
+
+    #[test]
+    fn panel_starts_from_env_then_saved_mode_then_legacy_shown() {
         use std::ffi::OsStr;
-        assert!(!hud_initial_state(None, None));
-        assert!(!hud_initial_state(None, Some("0")));
-        assert!(hud_initial_state(None, Some("1")));
-        assert!(hud_initial_state(Some(OsStr::new("1")), Some("0")));
-        assert!(!hud_initial_state(Some(OsStr::new("0")), Some("1")));
+        let o = |s| Some(OsStr::new(s));
+        assert_eq!(panel_initial_mode(None, None, None), PanelMode::Off);
+        assert_eq!(panel_initial_mode(None, None, Some("1")), PanelMode::Simple);
+        assert_eq!(panel_initial_mode(None, Some("complete"), Some("0")), PanelMode::Complete);
+        assert_eq!(panel_initial_mode(None, Some("big"), Some("on")), PanelMode::Simple);
+        assert_eq!(panel_initial_mode(None, None, Some("0")), PanelMode::Off);
+        assert_eq!(panel_initial_mode(o("0"), Some("complete"), None), PanelMode::Off);
+        assert_eq!(panel_initial_mode(o(""), Some("complete"), None), PanelMode::Off);
+        assert_eq!(panel_initial_mode(o("1"), Some("off"), None), PanelMode::Simple);
+        assert_eq!(panel_initial_mode(o("complete"), None, None), PanelMode::Complete);
+        assert_eq!(panel_initial_mode(o("simple"), Some("off"), None), PanelMode::Simple);
+        assert_eq!(panel_initial_mode(o("false"), Some("complete"), None), PanelMode::Off);
+        assert_eq!(panel_initial_mode(o("off"), None, None), PanelMode::Off);
+        assert_eq!(panel_initial_mode(o("whatever"), None, None), PanelMode::Simple);
     }
 }

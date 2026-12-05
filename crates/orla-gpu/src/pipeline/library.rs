@@ -32,6 +32,9 @@
 //! new library through a mapping of the new file in the same way (a buffer
 //! of the library's size was made, filled and written out at each save).
 //! `ORLA_LIBRARY_MAP=0`: read and written through buffers, as before.
+//! A file that ends exactly on a 4096-byte page is read into memory with a
+//! page of room after it instead: mapped, nothing backs the page after its
+//! last byte.
 //!
 //! The mapped file's handle stays open for as long as the mapping lives
 //! ([`holds`]). A save renames the new library over the file this run has
@@ -258,13 +261,34 @@ impl Drop for Mapped {
     }
 }
 
+/// Room left after a library file read into memory ([`read_with_slack`]): one page.
+const SLACK: usize = 4096;
+
+/// Whether a file of `len` bytes ends exactly on a 4096-byte page: mapped,
+/// the byte after its last would be the first of a page no file backs.
+fn ends_on_a_page(len: u64) -> bool {
+    len > 0 && len.is_multiple_of(4096)
+}
+
+/// The file at `path` read into memory with [`SLACK`] bytes of room after
+/// it; `None` if it is not there, cannot be read or is empty.
+fn read_with_slack(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    let mut bytes = Vec::with_capacity(len.checked_add(SLACK)?);
+    file.read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 /// The bytes a library is made from: the host reads them for as long as
 /// the library lives, so they are kept beside it.
 enum Blob {
     /// No file (an empty library).
     None,
-    /// The file read into memory (`ORLA_LIBRARY_MAP=0`, tests, or a file
-    /// that could not be mapped).
+    /// The file read into memory (`ORLA_LIBRARY_MAP=0`, tests, a file that
+    /// could not be mapped, or one that ends on a page: [`ends_on_a_page`]),
+    /// with a page of room after it.
     Held(Vec<u8>),
     /// The file itself, mapped.
     Mapped(Mapped),
@@ -332,12 +356,12 @@ impl Blob {
             if mapped()
                 && let Some(file) = Mapped::open(p)
             {
-                return Blob::Mapped(file);
+                if !ends_on_a_page(file.len as u64) {
+                    return Blob::Mapped(file);
+                }
+                tracing::info!(bytes = file.len, "host pipeline library file ends on a page boundary: read into memory with room after it, not mapped");
             }
-            match std::fs::read(p) {
-                Ok(bytes) if !bytes.is_empty() => Blob::Held(bytes),
-                _ => Blob::None,
-            }
+            read_with_slack(p).map_or(Blob::None, Blob::Held)
         };
         let blob = open_one(&path);
         if !blob.bytes().is_empty() {
@@ -702,7 +726,7 @@ const LIBRARY_FILE: &str = "host-pipelines.bin";
 /// had it mapped (a system that refuses to replace a mapped file): the next
 /// start renames it over the library first ([`Blob::of`]).
 const NEXT_FILE: &str = "host-pipelines.next";
-const EARLY_FILE: &str = "early-pipelines.txt";
+pub(super) const EARLY_FILE: &str = "early-pipelines.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
 
@@ -1402,6 +1426,35 @@ mod tests {
             pattern(page * 4096, &mut expected);
             assert!(bytes == &expected[..], "page {page} of the replaced library no longer reads as the old file");
         }
+    }
+
+    #[test]
+    fn only_whole_pages_end_on_a_page() {
+        assert!(!ends_on_a_page(0));
+        assert!(ends_on_a_page(4096));
+        assert!(ends_on_a_page(4096 * 3));
+        assert!(!ends_on_a_page(4097));
+        assert!(!ends_on_a_page(200_000));
+    }
+
+    #[test]
+    fn a_library_file_of_whole_pages_is_read_with_room_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LIBRARY_FILE);
+        let whole: Vec<u8> = (0..4096 * 3u32).map(|i| (i * 13) as u8).collect();
+        std::fs::write(&path, &whole).unwrap();
+        match Blob::of(dir.path()) {
+            Blob::Held(bytes) => {
+                assert_eq!(bytes, whole);
+                assert!(bytes.capacity() >= bytes.len() + SLACK);
+            }
+            _ => panic!("a file of whole pages is held in memory"),
+        }
+        let more: Vec<u8> = (0..4096 * 3 + 1u32).map(|i| (i * 13) as u8).collect();
+        std::fs::write(&path, &more).unwrap();
+        let blob = Blob::of(dir.path());
+        assert_eq!(blob.bytes(), &more[..]);
+        assert!(matches!(blob, Blob::Mapped(_)) || !mapped());
     }
 
     #[test]

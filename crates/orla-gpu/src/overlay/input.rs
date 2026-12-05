@@ -138,7 +138,7 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
                             super::set_menu(!super::menu_open());
                         }
                     }
-                    Action::Hud => super::toggle_hud(),
+                    Action::Hud => super::cycle_panel(),
                     Action::Help => super::toggle_help(),
                     Action::Mouse => unreachable!(),
                 }
@@ -272,7 +272,7 @@ pub(crate) fn poll() {
         }
         match (i, down) {
             (0, true) if !super::picker::is_open() => super::set_menu(!super::menu_open()),
-            (1, true) => super::toggle_hud(),
+            (1, true) => super::cycle_panel(),
             (2, true) if super::picker::is_open() => super::picker::cancel(),
             (2, true) => super::toggle_help(),
             (3, true) if super::captured() => super::set_menu(false),
@@ -311,7 +311,6 @@ fn mods_async() -> Mods {
 /// The foreground window if it is one of this process's.
 /// True once per F9 press while the game is foreground: a picture of the
 /// frame at its full output size (`crate::capture::ask_shot`).
-#[cfg(feature = "diagnostics")]
 pub(crate) fn picture_key() -> bool {
     static DOWN: AtomicBool = AtomicBool::new(false);
     // SAFETY: plain key-state query for VK_F9.

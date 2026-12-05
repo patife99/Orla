@@ -33,6 +33,8 @@
 //! back. So whatever reads the settings, before or after an apply, sees the
 //! same levels. Only enum members are offered (32-bit stores): they are never
 //! written back to `settings.xml`, so nothing of this outlives the run.
+//! The F1 menu's shadow levels, saved for the next start, are held the same
+//! way and take the place of the same levels of the switch.
 //!
 //! Both sites' bytes, and the getter's first bytes, are compared before
 //! anything is written; another build of the title is left alone and said so.
@@ -112,6 +114,47 @@ pub fn parse(spec: &str) -> Result<Vec<Store>, String> {
 /// The name of the member at `offset`.
 pub fn name_of(offset: usize) -> &'static str {
     KNOBS.iter().find(|k| k.offset == offset).map_or("?", |k| k.name)
+}
+
+/// The levels whose targets the title makes at the start: the F1 menu saves
+/// them for the next start instead of changing them live (the overlay's
+/// `MADE_AT_NEXT_START`, the same list).
+pub const MADE_AT_START: &[&str] = &["directionalShadowQuality", "localShadowQuality"];
+
+/// The [`MADE_AT_START`] levels of `saved` (the F1 menu's `title_quality`
+/// in overlay.txt, [`parse`]'s form), and the items of those levels that are
+/// not valid (said why): those are left out one by one, so a bad level does
+/// not take a good one with it. Items of other levels are left out without a
+/// word, but an item that is not in the name=value form is said.
+pub fn saved_levels(saved: &str) -> (Vec<Store>, Vec<String>) {
+    let mut stores: Vec<Store> = Vec::new();
+    let mut left_out = Vec::new();
+    for item in saved.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((name, _)) = item.split_once('=') else {
+            left_out.push(format!("{item}: expected name=value"));
+            continue;
+        };
+        if !MADE_AT_START.iter().any(|n| n.eq_ignore_ascii_case(name.trim())) {
+            continue;
+        }
+        match parse(item) {
+            Ok(one) => {
+                stores.retain(|s| one.iter().all(|o| o.offset != s.offset));
+                stores.extend(one);
+            }
+            Err(why) => left_out.push(why),
+        }
+    }
+    (stores, left_out)
+}
+
+/// `typed` with each of `saved` in place of the same level.
+pub fn merged(typed: &[Store], saved: &[Store]) -> Vec<Store> {
+    typed.iter().filter(|t| saved.iter().all(|s| s.offset != t.offset)).chain(saved).copied().collect()
+}
+
+fn described(stores: &[Store]) -> String {
+    stores.iter().map(|s| format!("{}={}", name_of(s.offset), s.value)).collect::<Vec<_>>().join(", ")
 }
 
 /// `ORLA_TITLE_QUALITY`: the stores asked for, `None` if unset or
@@ -278,17 +321,29 @@ pub unsafe fn apply(base: usize, size: usize, layout: &Layout, stores: &[Store])
     Patched::Done
 }
 
-/// Reads the switch and applies the patch if asked, saying what was done.
+/// Reads the switch and the levels the F1 menu saved (`saved`, which take
+/// the place of the same levels), and applies the patch if any are asked,
+/// saying what was done.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
 /// code yet.
 #[cfg(windows)]
-pub unsafe fn apply_asked(base: usize, size: usize) {
-    let Some(stores) = asked() else {
+pub unsafe fn apply_asked(base: usize, size: usize, saved: Option<&str>) {
+    let typed = asked().unwrap_or_default();
+    let (saved, left_out) = saved.map(str::trim).filter(|s| !s.is_empty()).map(saved_levels).unwrap_or_default();
+    if !left_out.is_empty() {
+        let why = left_out.join("; ");
+        tracing::warn!(why, "quality: some shadow levels the F1 menu saved are not valid: left out");
+    }
+    if !saved.is_empty() {
+        tracing::info!(levels = %described(&saved), "quality: shadow levels the F1 menu saved, held from this start (title_quality in overlay.txt; they take the place of ORLA_TITLE_QUALITY's)");
+    }
+    let stores = merged(&typed, &saved);
+    if stores.is_empty() {
         return;
-    };
-    let what = stores.iter().map(|s| format!("{}={}", name_of(s.offset), s.value)).collect::<Vec<_>>().join(", ");
+    }
+    let what = described(&stores);
     // SAFETY: as the caller says.
     let done = unsafe { apply(base, size, &TITLE, &stores) };
     let site = format_args!("{:#x}, {:#x}", TITLE.thunk_at, TITLE.apply_at);
@@ -321,6 +376,39 @@ mod tests {
         assert_eq!(parse("taa=0").unwrap(), vec![Store { offset: 0x7c, value: 0 }]);
         assert_eq!(parse("taa=2").unwrap(), vec![Store { offset: 0x7c, value: 2 }]);
         assert!(parse("taa=3").is_err());
+    }
+
+    #[test]
+    fn saved_shadow_levels_take_the_place_of_the_typed_ones() {
+        let typed = parse("directionalShadowQuality=1,localShadowQuality=1,volumetricsQuality=2").unwrap();
+        let (saved, left_out) = saved_levels("directionalShadowQuality=3,volumetricsQuality=0");
+        assert!(left_out.is_empty());
+        assert_eq!(saved, vec![Store { offset: 0x50, value: 3 }], "volumetrics is left out");
+        let merged = merged(&typed, &saved);
+        assert_eq!(merged.len(), 3);
+        assert!(merged.contains(&Store { offset: 0x68, value: 1 }));
+        assert!(merged.contains(&Store { offset: 0x88, value: 2 }));
+        assert!(merged.contains(&Store { offset: 0x50, value: 3 }));
+        assert!(!merged.contains(&Store { offset: 0x50, value: 1 }));
+        assert_eq!(super::merged(&[], &saved), saved);
+        assert_eq!(saved_levels("localShadowQuality=2").0, vec![Store { offset: 0x68, value: 2 }]);
+        assert_eq!(described(&saved), "directionalShadowQuality=3");
+    }
+
+    #[test]
+    fn a_bad_saved_level_does_not_take_a_good_one_with_it() {
+        let (levels, left_out) = saved_levels("directionalShadowQuality=2,localShadowQuality=7");
+        assert_eq!(levels, vec![Store { offset: 0x50, value: 2 }]);
+        assert_eq!(left_out.len(), 1);
+        let (levels, left_out) = saved_levels("directionalShadowQuality=9");
+        assert!(levels.is_empty() && left_out.len() == 1);
+        // The last valid one of a name wins, as in the menu.
+        assert_eq!(saved_levels("localShadowQuality=2,localShadowQuality=7").0, vec![Store { offset: 0x68, value: 2 }]);
+        // Another level, good or bad, is not this one's business.
+        let (levels, left_out) = saved_levels("volumetricsQuality=9,taa=1,localShadowQuality=1");
+        assert_eq!(levels, vec![Store { offset: 0x68, value: 1 }]);
+        assert!(left_out.is_empty());
+        assert!(saved_levels("").0.is_empty());
     }
 
     #[test]

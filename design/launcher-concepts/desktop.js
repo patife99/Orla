@@ -38,6 +38,8 @@ async function start(){
   if(!shared){
     if(app.isPackaged){
       process.env.ORLA_ENGINE=path.join(process.resourcesPath,'native','Orla.exe');
+      process.env.ORLA_ENGINE_DIAG=path.join(process.resourcesPath,'native','diag','Orla.exe');
+      process.env.ORLA_PIPELINE_LIST_FILE=path.join(process.resourcesPath,'pipelines','orla-pipelines.orlalist');
       process.env.ORLA_HOME??=typeof priorHome==='string'&&path.isAbsolute(priorHome)?priorHome:path.join(path.dirname(app.getPath('exe')),'Orla-data');
       process.env.ORLA_GAME_ROOT??=path.join(path.parse(app.getPath('exe')).root,'games');
     }
@@ -99,6 +101,18 @@ async function start(){
     if(result.canceled)return null;
     const file=result.filePaths[0];
     if(path.basename(file).toLowerCase()!=='game_scarlett_master.exe'||!fs.statSync(file).isFile())throw Error('invalid_game');
+    return file;
+  });
+  ipcMain.handle('orla:pipeline-list',async(event,mode)=>{
+    if(event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame||new URL(event.senderFrame.url).origin!==origin)throw Error('Untrusted caller');
+    if(!['import','export'].includes(mode))return {error:'invalid_action'};
+    const en=(await backend()).config.language==='en',filters=[{name:en?'Orla pipeline list':'Lista de pipelines do Orla',extensions:['orlalist']}];
+    const result=mode==='import'
+      ?await dialog.showOpenDialog(window,{title:en?'Import pipeline list':'Importar lista de pipelines',properties:['openFile'],filters})
+      :await dialog.showSaveDialog(window,{title:en?'Export pipeline list':'Exportar lista de pipelines',defaultPath:path.join(app.getPath('documents'),'orla-pipelines.orlalist'),filters});
+    if(result.canceled)return null;
+    const file=mode==='import'?result.filePaths[0]:result.filePath;
+    if(typeof file!=='string'||path.extname(file).toLowerCase()!=='.orlalist')return {error:'list_path'};
     return file;
   });
   let updateClosePending=false;

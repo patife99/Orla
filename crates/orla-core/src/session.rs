@@ -20,7 +20,12 @@ struct Recorder {
     lost: Arc<AtomicU64>,
     worker: Mutex<Option<std::thread::JoinHandle<Result<()>>>>,
     discoveries: Mutex<std::collections::HashSet<[u8; 32]>>,
+    /// The moment `started_unix_ms` was read: what `elapsed_s` counts from.
+    origin: Instant,
 }
+
+/// What `elapsed_s` of frames.csv and samples.csv counts from (session.toml).
+const ELAPSED_FROM: &str = "started_unix_ms";
 
 enum Event {
     Frame { elapsed: f64, ms: f64 },
@@ -51,6 +56,10 @@ pub struct Sample {
     pub driver: i64,
     pub width: u32,
     pub height: u32,
+    /// Per frame, averaged over the sample (as `frame_ms`): how long the card had nothing of ours queued while the submitting thread was working (the card idle behind our own preparing). All of the card's idle time per frame is `frame_ms * (100 - gpu_busy_pct) / 100`.
+    pub card_behind_ms: f64,
+    /// Per frame, averaged over the sample: how long the submitting thread stood waiting for the card.
+    pub card_stood_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -60,6 +69,7 @@ struct Manifest {
     version: String,
     executable_blake3: String,
     started_unix_ms: u64,
+    elapsed_s_counts_from: &'static str,
     pid: u32,
     command: Vec<String>,
     settings: BTreeMap<String, String>,
@@ -79,6 +89,7 @@ pub fn begin(version: &str) -> Result<PathBuf> {
     crate::ensure_outside_repo(&root)?;
     fs::create_dir_all(&root)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let origin = Instant::now();
     let dir = root.join(format!("{stamp}-{}", std::process::id()));
     fs::create_dir(&dir).context("creating the Orla run evidence directory")?;
     let mut exe = File::open(std::env::current_exe()?)?;
@@ -92,7 +103,7 @@ pub fn begin(version: &str) -> Result<PathBuf> {
     let manifest = Manifest {
         schema: 1, product: "Orla", version: version.into(),
         executable_blake3: hasher.finalize().to_hex().to_string(),
-        started_unix_ms: stamp, pid: std::process::id(),
+        started_unix_ms: stamp, elapsed_s_counts_from: ELAPSED_FROM, pid: std::process::id(),
         command: std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect(),
         // `vars()` panics on a value that is not Unicode; the title's own settings may hold one.
         settings: std::env::vars_os()
@@ -111,10 +122,16 @@ pub fn begin(version: &str) -> Result<PathBuf> {
     let worker_lost = lost.clone();
     let worker = std::thread::Builder::new().name("orla-evidence".into())
         .spawn(move || record(&worker_dir, frames, samples, discoveries, rx, &worker_lost))?;
-    ACTIVE.set(Recorder { dir: dir.clone(), tx, lost, worker: Mutex::new(Some(worker)), discoveries: Mutex::new(Default::default()) })
+    ACTIVE.set(Recorder { dir: dir.clone(), tx, lost, worker: Mutex::new(Some(worker)), discoveries: Mutex::new(Default::default()), origin })
         .map_err(|_| anyhow::anyhow!("session initialized concurrently"))?;
     Ok(dir)
 }
+
+/// Seconds from `origin` to `at`; 0 for a moment before it.
+fn seconds_between(origin: Instant, at: Instant) -> f64 { at.saturating_duration_since(origin).as_secs_f64() }
+
+/// Seconds from the session's start (`started_unix_ms`) to `at`: the clock of `elapsed_s` in frames.csv and samples.csv. `None` without a session.
+pub fn seconds_at(at: Instant) -> Option<f64> { ACTIVE.get().map(|r| seconds_between(r.origin, at)) }
 
 pub fn directory() -> Option<&'static Path> { ACTIVE.get().map(|r| r.dir.as_path()) }
 pub fn log_path() -> Option<PathBuf> { directory().map(|d| d.join("runtime.log")) }
@@ -211,7 +228,7 @@ fn record(dir: &Path, frames: File, samples: File, mut discoveries: crate::disco
     let mut frames = BufWriter::new(frames);
     let mut samples = BufWriter::new(samples);
     writeln!(frames, "elapsed_s,real_frame_ms")?;
-    writeln!(samples, "elapsed_s,real_fps,frame_ms,gpu_busy_pct,vram_bytes,process_commit_bytes,system_ram_used_bytes,pipelines_making,shaders_cached,shaders_translated,draws_per_frame,dropped_draws_per_frame,generated_presented_fps,width,height")?;
+    writeln!(samples, "elapsed_s,real_fps,frame_ms,gpu_busy_pct,vram_bytes,process_commit_bytes,system_ram_used_bytes,pipelines_making,shaders_cached,shaders_translated,draws_per_frame,dropped_draws_per_frame,generated_presented_fps,width,height,card_behind_ms,card_stood_ms")?;
     let mut summary = Summary { schema: 1, scope: "all real frames, including loading and pauses; no gameplay classification", status: "unconfirmed".into(), ..Default::default() };
     let mut hardware_written = false;
     let mut flushed = Instant::now();
@@ -224,11 +241,11 @@ fn record(dir: &Path, frames: File, samples: File, mut discoveries: crate::disco
                 summary.frame(ms);
             }
             Ok(Event::Sample(s)) => {
-                writeln!(samples, "{:.6},{:.4},{:.4},{:.2},{},{},{},{},{},{},{},{},{},{},{}",
+                writeln!(samples, "{:.6},{:.4},{:.4},{:.2},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3}",
                     s.elapsed_s,s.real_fps,s.frame_ms,s.gpu_busy_pct,
                     s.vram_bytes.map(|v| v.to_string()).unwrap_or_default(),s.process_commit_bytes,s.system_ram_used_bytes,
                     s.pipelines_making,s.shaders_cached,s.shaders_translated,s.draws_per_frame,s.dropped_draws_per_frame,
-                    s.generated_presented_fps.map(|v| format!("{v:.4}")).unwrap_or_default(),s.width,s.height)?;
+                    s.generated_presented_fps.map(|v| format!("{v:.4}")).unwrap_or_default(),s.width,s.height,s.card_behind_ms,s.card_stood_ms)?;
                 if let Some(v) = s.vram_bytes { summary.peak_vram_bytes = Some(summary.peak_vram_bytes.unwrap_or(0).max(v)); }
                 summary.peak_process_commit_bytes = summary.peak_process_commit_bytes.max(s.process_commit_bytes);
                 if !hardware_written { write_toml(&dir.join("first-sample.toml"), &s)?; hardware_written = true; }
@@ -305,5 +322,38 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("discoveries.csv")).unwrap().lines().count(), 2);
         let counts: toml::Value = toml::from_str(&fs::read_to_string(dir.path().join("discovery-counts.toml")).unwrap()).unwrap();
         assert_eq!(counts["observed"]["pipeline"].as_integer(), Some(1));
+    }
+
+    #[test]
+    fn elapsed_counts_from_the_session_start() {
+        let origin = Instant::now();
+        assert!((seconds_between(origin, origin + Duration::from_millis(2400)) - 2.4).abs() < 1e-9);
+        assert_eq!(seconds_between(origin + Duration::from_secs(1), origin), 0.0);
+    }
+
+    #[test]
+    fn the_manifest_says_where_elapsed_counts_from() {
+        let m = Manifest { schema: 1, product: "Orla", version: "0".into(), executable_blake3: String::new(), started_unix_ms: 1,
+            elapsed_s_counts_from: ELAPSED_FROM, pid: 1, command: Vec::new(), settings: BTreeMap::new(), status: "started" };
+        assert!(toml::to_string_pretty(&m).unwrap().contains("elapsed_s_counts_from = \"started_unix_ms\""));
+    }
+
+    #[test]
+    fn samples_end_with_the_two_card_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::sync_channel(8);
+        tx.send(Event::Sample(Sample { elapsed_s: 2.5, card_behind_ms: 1.25, card_stood_ms: 7.5, ..Default::default() })).unwrap();
+        tx.send(Event::Finish { status: "returned_ok".into(), detail: String::new() }).unwrap();
+        let discoveries = crate::discovery::Journal::open(dir.path(), &dir.path().join("catalog"), "test-executable").unwrap();
+        record(dir.path(), File::create(dir.path().join("frames.csv")).unwrap(), File::create(dir.path().join("samples.csv")).unwrap(), discoveries, rx, &AtomicU64::new(0)).unwrap();
+        let text = fs::read_to_string(dir.path().join("samples.csv")).unwrap();
+        let mut lines = text.lines();
+        let header = lines.next().unwrap();
+        assert!(header.starts_with("elapsed_s,real_fps,frame_ms,gpu_busy_pct,vram_bytes,process_commit_bytes,system_ram_used_bytes,pipelines_making,shaders_cached,shaders_translated,draws_per_frame,dropped_draws_per_frame,generated_presented_fps,width,height,"));
+        assert!(header.ends_with(",card_behind_ms,card_stood_ms"));
+        let row: Vec<&str> = lines.next().unwrap().split(',').collect();
+        assert_eq!(row.len(), header.split(',').count());
+        assert_eq!(row[row.len() - 2..], ["1.250", "7.500"]);
+        assert_eq!(row[0], "2.500000");
     }
 }

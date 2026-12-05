@@ -306,9 +306,13 @@ static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::ne
 /// between them (a list keeps scratch chunks over a reset only while lists
 /// do not share them, `ORLA_SCRATCH_POOL=0`).
 #[cfg(windows)]
-const IDLE_MOST: (usize, u64) = (256, 128 << 20);
+const IDLE_MOST: (usize, u64) = (384, 256 << 20);
 
-/// Drops idle pooled host lists under memory/commit pressure (`crate::commit::valve`).
+/// Drops idle pooled host lists: when the commit valve engages and under half
+/// its floor (`crate::commit::Due::All`), not at its later releases. The
+/// title makes some hundred a frame again, and their allocators' command
+/// memory stays with the driver ([`crate::host::preludes`]), so this gives
+/// little commit back.
 #[cfg(windows)]
 pub(crate) fn trim_idle() {
     let dropped = {
@@ -2308,6 +2312,8 @@ extern "system" fn execute_indirect(
     count: This,
     count_offset: u64,
 ) {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    let _whole = crate::indirect_time::Whole::start();
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;

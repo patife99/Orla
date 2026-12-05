@@ -4,7 +4,7 @@
 
 O Orla reúne um motor de compatibilidade Direct3D 12 e o launcher Aurora para testar GTA VI no Windows.
 
-[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.2](#novidades) · [Compilar](#compilar)
+[Jogar pela Steam](#jogar-pela-steam) · [Versão 0.3.3](#novidades) · [Compilar](#compilar)
 
 ## Jogar pela Steam
 
@@ -18,7 +18,7 @@ Você precisa do pacote do Aurora para Windows e de uma cópia local do jogo. O 
 | --- | --- |
 | **F1** | Abre o menu do Orla |
 | **F2** | Alterna o controle do mouse |
-| **F3** | Mostra ou oculta o painel de desempenho |
+| **F3** | Alterna o painel de FPS: simples, completo, desligado |
 | **F4** | Mostra ou oculta a faixa de atalhos |
 | **F9** | Salva uma captura do quadro em tamanho cheio, com o HUD, em `screenshots` na pasta do Orla |
 
@@ -35,6 +35,26 @@ Na primeira vez, o Orla só consegue preparar os pipelines que deduz dos arquivo
 Cada lugar novo do mapa pode pedir pipelines que ainda não foram vistos. Eles entram na preparação da abertura seguinte.
 
 ## Novidades
+
+**0.3.3** · 5 de dezembro de 2026
+- **Painel de FPS.** Agora fica no canto superior esquerdo e tem dois modos: Simples mostra FPS, tempo de quadro, resolução, upscaler e geração de quadros; Completo mostra também 1% low, 0.1% low, GPU, cópias por quadro e VRAM. O modo de cada partida é escolhido no Aurora.
+- **Números do painel.** O FPS conta o último segundo, e o 1% low e o 0.1% low contam o último minuto.
+- **Distância de desenho.** Ajuste novo em Gráficos com três escolhas: Console, Reduzida e Mínima. As duas últimas desenham menos objetos ao longe; coisas distantes aparecem mais tarde, e a sessão sai do teste padrão do Portwatch.
+- **Ajustes extras.** Campo novo em Gráficos, para testes, com pares NOME=valor separados por ponto e vírgula. Nomes que mudam pastas, arquivos ou programas são recusados, e o perfil passa a Personalizado. Ligar o ORLA_COUNTED_LOOPS e desligar de novo prepara os shaders mais uma vez em cada troca: ao ligar, uma vez, e ao desligar, outra vez. Na primeira partida depois de desligar, o jogo refaz todos os programas, e isso leva mais ou menos o mesmo tempo de uma versão nova do tradutor.
+
+- **Ritmo suave.** Ajuste novo em Gráficos que segura os quadros que chegam cedo demais, para o intervalo entre eles ficar parecido e o engasgo diminuir. Pode custar um pouco de FPS.
+- **Otimizações experimentais.** Ajuste novo que liga atalhos na preparação dos quadros ainda não medidos em todas as placas. Desligado por padrão.
+- **Medir o desempenho.** Ajuste novo em Gráficos que anota, enquanto você joga, onde o processador gasta tempo e grava na pasta da sessão. Custa um pouco de FPS; desligado por padrão. Enquanto estiver ligado, uma linha perto do **Vamos?** avisa.
+- **Dois motores.** O pacote traz o motor normal, sem as medições internas, para jogar, e o motor de medição, usado só com Medir o desempenho ligado. Se o motor de medição faltar, o Aurora usa o normal e avisa.
+- **Lista de pipelines.** Em Biblioteca, dá para exportar a lista de pipelines que o seu PC já conhece e importar a de outra pessoa. Se o pacote trouxer uma lista, o Aurora a adiciona na primeira preparação; dá para desligar em Biblioteca. A lista tem só identificadores e ajustes, nunca shaders nem arquivos do jogo, e o que não existir na sua cópia do jogo fica de fora. Importe apenas listas de pessoas em quem você confia: uma lista importada entra no seu catálogo de forma permanente e o jogo passa a preparar todas as receitas dela.
+- **Radeon Software.** A cada partida, o Aurora encerra os processos em segundo plano do Radeon Software, que ocupam memória da placa ao lado do jogo, e anota no registro da sessão o que fechou. Se o Windows não deixar, a sessão diz o que fazer. Ligado por padrão; desligue em Gráficos.
+- **Memória virtual.** Ao iniciar a partida, o Aurora confere quanta memória virtual o Windows ainda tem. Se for pouca para uma partida longa, a sessão mostra um aviso com o que fazer: fechar programas, reiniciar o PC ou aumentar o arquivo de paginação. O aviso não impede o jogo.
+- **Reaproveitar texturas.** A ajuda agora diz o que a opção ocupa: até cerca de 4 GB de RAM durante o jogo e uma pasta no disco que cresce a cada partida.
+- **Antes de jogar.** Na primeira abertura o Aurora mostra um aviso para conectar ao Fluxer, ligar o Rich Presence e escolher o envio dos relatórios, que vem ligado e só acontece com uma conta vinculada.
+- **Memória.** O uso da memória da placa de vídeo e da RAM volta à política anterior: o motor guarda mais coisas por mais tempo e recarrega menos. A Memória máxima continua igual.
+- **Água.** O mapa que diz para onde a água corre também volta para a memória do jogo, como os outros mapas do oceano.
+- **Pouca memória virtual.** Quando o Windows fica com pouca memória virtual livre, o Orla devolve memória em intervalos cada vez maiores, e não mais a cada segundo.
+- **Sombras no menu F1.** Mudar a qualidade das sombras do sol e das luzes no menu F1 agora vale a partir da próxima partida, e o menu avisa ao aplicar.
 
 **0.3.2** · 4 de dezembro de 2026
 
@@ -124,7 +144,7 @@ npm ci
 npm run desktop
 ```
 
-Para empacotar o Aurora, execute `npm run build` em `design/launcher-concepts` depois de compilar o motor. O pacote fica em `dist/win-unpacked` e inclui `OrlaLauncher.exe` e o motor em `resources/native/Orla.exe`. Mantenha o diretório completo ao copiá-lo. Para escolher outra saída, use `npm run build -- --config.directories.output=CAMINHO`.
+Para empacotar o Aurora, compile também o motor normal com `cargo build --locked --release -p orla --bin Orla` e execute `npm run build` em `design/launcher-concepts`. O pacote fica em `dist/win-unpacked` e inclui `OrlaLauncher.exe`, o motor normal em `resources/native/Orla.exe` e o motor de medição em `resources/native/diag/Orla.exe`. Mantenha o diretório completo ao copiá-lo. Para escolher outra saída, use `npm run build -- --config.directories.output=CAMINHO`.
 
 
 ## Licença

@@ -297,6 +297,11 @@ enum Command {
         #[arg(long, hide = true)]
         progress: bool,
     },
+    /// Export or import a pipeline list: keys, shader container hashes and
+    /// pipeline states, never shaders. An import finds each shader in the
+    /// game's own files.
+    #[cfg(windows)]
+    Pipelines(Box<PipelinesArgs>),
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -341,6 +346,33 @@ enum Command {
     },
     /// Show the resolved configuration and check it.
     Config,
+}
+
+#[cfg(windows)]
+#[derive(clap::Args)]
+struct PipelinesArgs {
+    action: PipelinesAction,
+    /// The list file: an absolute path ending in `.orlalist`.
+    #[arg(long)]
+    file: PathBuf,
+    /// Export only the pipelines earlier sessions drew with.
+    #[arg(long)]
+    used_only: bool,
+    /// Import: do nothing if this list was already added for these game files.
+    #[arg(long)]
+    once: bool,
+    /// Emit machine-readable `PROGRESS` lines for the launcher UI.
+    #[arg(long, hide = true)]
+    progress: bool,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, ValueEnum)]
+enum PipelinesAction {
+    /// Save the pipelines this computer knows as a `.orlalist` file.
+    Export,
+    /// Add the pipelines of a `.orlalist` file whose shaders the game has.
+    Import,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -466,6 +498,8 @@ fn command_main() -> Result<()> {
                 warm::run(jobs, limit, again, used, these, worker, save_library, threads, progress)
             }
         }
+        #[cfg(windows)]
+        Command::Pipelines(args) => pipelines(&args),
         Command::Run {
             exe,
             unimplemented,
@@ -481,6 +515,17 @@ fn command_main() -> Result<()> {
         Command::Replay(options) => replay::run(options),
         Command::RpfScan { archive, out, find, all, labels } => rpf_scan::run(&archive, &out, &find, all, labels),
         Command::Config => show_config(),
+    }
+}
+
+#[cfg(windows)]
+fn pipelines(args: &PipelinesArgs) -> Result<()> {
+    let PipelinesArgs { action, file, used_only, once, progress } = args;
+    match action {
+        PipelinesAction::Export if *once => anyhow::bail!("--once is for import"),
+        PipelinesAction::Import if *used_only => anyhow::bail!("--used-only is for export"),
+        PipelinesAction::Export => warm::list::export(file, *used_only),
+        PipelinesAction::Import => warm::list::import(file, *once, *progress),
     }
 }
 

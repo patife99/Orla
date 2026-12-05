@@ -8,8 +8,9 @@
 //! the title read those two kinds), and boats sank.
 //!
 //! For textures of the kinds in `ORLA_TEXTURE_BACK` (comma-separated
-//! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
-//! the upstream trace; `0`: none), a list in which shaders write one copies it
+//! `<width>x<height>f<format>`; unset or `1`: the five water kinds of
+//! `DEFAULT_KINDS` (the ocean's height, displacement and flow maps among them);
+//! `0`: none), a list in which shaders write one copies it
 //! into a read-back buffer of ours when it closes, and once the list has run
 //! the texels are tiled into the texture's title memory in the console's
 //! layout, as the console's GPU would have left them.
@@ -30,23 +31,30 @@ use crate::object::This;
 /// (`crate::soft::streaming_1155`, the table of streamed pages off).
 mod legacy;
 
+/// The kinds copied back when `ORLA_TEXTURE_BACK` is unset or `1`.
+const DEFAULT_KINDS: &str = "256x256f41,256x256f16,64x64f16,128x128f36,64x64f50";
+
+/// Parses `<width>x<height>f<format>` kinds separated by commas; entries that
+/// do not fit that form are dropped.
+fn parse_kinds(list: &str) -> Vec<(u64, u32, u32)> {
+    list.split(',')
+        .filter_map(|k| {
+            let (size, format) = k.trim().split_once('f')?;
+            let (w, h) = size.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?, format.parse().ok()?))
+        })
+        .collect()
+}
+
 /// The kinds copied back: (width, height, format).
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
         let list = match std::env::var("ORLA_TEXTURE_BACK").as_deref() {
-            Ok("1") | Err(_) => DEFAULT.to_owned(),
+            Ok("1") | Err(_) => DEFAULT_KINDS.to_owned(),
             Ok(spec) => spec.to_owned(),
         };
-        let kinds: Vec<(u64, u32, u32)> = list
-            .split(',')
-            .filter_map(|k| {
-                let (size, format) = k.trim().split_once('f')?;
-                let (w, h) = size.split_once('x')?;
-                Some((w.parse().ok()?, h.parse().ok()?, format.parse().ok()?))
-            })
-            .collect();
+        let kinds = parse_kinds(&list);
         if !kinds.is_empty() {
             tracing::info!(?kinds, "textures of these kinds that shaders write are copied back into title memory (ORLA_TEXTURE_BACK)");
         }
@@ -762,6 +770,16 @@ fn land_now(tiled: &Tiled, _mapping: crate::watch::Reading) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_kinds_are_the_five_water_maps() {
+        assert_eq!(
+            parse_kinds(DEFAULT_KINDS),
+            vec![(256, 256, 41), (256, 256, 16), (64, 64, 16), (128, 128, 36), (64, 64, 50)]
+        );
+        assert!(parse_kinds("0").is_empty());
+        assert_eq!(parse_kinds(" 64x64f50 "), vec![(64, 64, 50)]);
+    }
 
     #[test]
     fn only_readbacks_for_changed_allocations_are_invalidated() {

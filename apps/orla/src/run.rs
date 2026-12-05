@@ -236,7 +236,10 @@ pub fn run(
     let mut fsr_cache = None;
     if let Some(preset) = fsr {
         match use_fsr(&mut prepared, preset, console, &cfg, from_menu) {
-            Ok(cache) => fsr_cache = Some(cache),
+            Ok(cache) => {
+                orla_hle::modules::fidelityfx::quality_chosen(preset.mode());
+                fsr_cache = Some(cache);
+            }
             // The menu's choice for this start cannot be had (another console
             // mode, no DLL folder): the game's own upscaling, from an
             // unpatched image.
@@ -524,54 +527,19 @@ pub fn run(
     // without it): more batches in its ring, bigger texture job lists.
     #[cfg(windows)]
     if execute {
-        // Auto-scale the title's own texture level pool by dedicated GPU VRAM
-        // when the user has not explicitly set `ORLA_TITLE_TEX_POOL_MB`,
-        // keeping lower-VRAM cards (8-12 GB) out of WDDM paging and trimming
-        // unnecessary RAM/VRAM over-allocation on 16 GB cards too.
-        if std::env::var_os("ORLA_TITLE_TEX_POOL_MB").is_none() {
-            let vram_mb = orla_hle::dedicated_vram_mb();
-            let series_s = matches!(console, Console::SeriesS);
-            let mut auto_pool_mb: Option<u32> = match vram_mb {
-                // Series X (Anaconda) asserts if its TileHeap hits 100% below
-                // 2,048 MB during heavy streaming; Series S fits in 1,536 MB.
-                1..=8192 => Some(if series_s { 1536 } else { 2048 }),
-                8193..=10240 => Some(2048),
-                10241..=12288 => Some(2560),
-                12289..=16896 => Some(if series_s { 2048 } else { 3600 }),
-                _ => None,
-            };
-            // On PCs with <= 16 GiB physical RAM, also cap the title texture
-            // pool to 2,048 MB (1,536 MB on Series S) so CPU working set +
-            // WDDM commit stay safe.
-            if let Some(ram_mb) = total_ram_mb()
-                && ram_mb <= 17_408
-            {
-                let cap = if series_s { 1536 } else { 2048 };
-                auto_pool_mb = Some(auto_pool_mb.map_or(cap, |mb| mb.min(cap)));
-            }
-            if let Some(mb) = auto_pool_mb {
-                // SAFETY: set once on the main startup thread before the title
-                // begins executing or spawning worker threads.
-                unsafe { std::env::set_var("ORLA_TITLE_TEX_POOL_MB", mb.to_string()) };
-                tracing::info!(
-                    vram_mb,
-                    title_tex_pool_mb = mb,
-                    "auto-scaled title texture level pool to GPU VRAM / host RAM tier"
-                );
-            }
-        }
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { orla_loader::stream_limits::apply_asked(image.base(), size) };
     }
     // The title's quality levels settings.xml cannot hold (ORLA_TITLE_QUALITY;
     // off without it): enum members of its settings put in place when they are
-    // read or applied.
+    // read or applied; and the shadow levels the F1 menu saved for this start.
     #[cfg(windows)]
     if execute {
         let size = image.info().size_of_image as usize;
+        let saved = orla_hle::modules::fidelityfx::saved_setting("title_quality");
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { orla_loader::title_quality::apply_asked(image.base(), size) };
+        unsafe { orla_loader::title_quality::apply_asked(image.base(), size, saved.as_deref()) };
     }
     // The overlay's menu may change those levels the title's own way
     // (ORLA_TITLE_SETTINGS_EDIT, on unless 0): its settings update
@@ -639,6 +607,19 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { orla_loader::range_allocator::apply_asked(image.base(), size) };
     }
+    // The title's view pool: when it gives slots back (ORLA_VIEW_SLOT_WATCH=1);
+    // off without it, and no byte of the title is touched.
+    #[cfg(windows)]
+    if execute && let Some(asked) = orla_hle::slotfree::asked() {
+        let size = image.info().size_of_image as usize;
+        let hook: extern "system" fn(u64) -> u64 = orla_hle::slotfree::freed;
+        // SAFETY: the image stays mapped and nothing of it has run yet; the
+        // hook is a function of ours of that signature that does not unwind.
+        let placed = unsafe { orla_loader::view_pool::apply(image.base(), size, hook as usize, &orla_hle::slotfree::ORIGINAL) };
+        if let Some(base_at) = placed {
+            orla_hle::slotfree::placed(base_at, asked);
+        }
+    }
     // The title's pad effects on a DualSense or DualShock 4
     // (ORLA_DUALSENSE, ORLA_DUALSHOCK) and their log
     // (ORLA_PAD_EFFECTS_LOG); off without them.
@@ -668,6 +649,10 @@ pub fn run(
     orla_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
+    #[cfg(not(feature = "diagnostics"))]
+    if std::env::var_os("ORLA_HOT").is_some_and(|v| v == "1") {
+        tracing::warn!("ORLA_HOT: this engine is built without the measurements; nothing is sampled (use the measuring engine)");
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -699,6 +684,7 @@ pub fn run(
 fn diagnostics(image: &orla_loader::LoadedImage, cfg: &orla_core::Config) {
     orla_loader::dump_stacks_on_schedule();
     orla_loader::profile_on_schedule(orla_hle::frame_phase);
+    orla_loader::sample_hot_spots((image.base(), image.info().size_of_image as usize), orla_hle::frame_phase);
     orla_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     timers(image.base(), image.info().size_of_image as usize);
@@ -1095,16 +1081,6 @@ mod cpu_check_tests {
     fn skip_env_var_bypasses_missing_avx2() {
         assert!(check_cpu_features_with(false, Some("1")).is_ok());
     }
-}
-
-#[cfg(windows)]
-fn total_ram_mb() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain zeroed POD struct sized by `dwLength`.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: valid mutable pointer to initialized `MEMORYSTATUSEX`.
-    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullTotalPhys >> 20)
 }
 
 #[cfg(not(windows))]

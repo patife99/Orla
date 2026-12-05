@@ -102,9 +102,7 @@ fn lines_for(target: Option<u64>, room: Option<u64>, gap: bool) -> (u64, u64) {
     (drain, room.map_or(93, |p| p.clamp(50, 97)).max(drain + LEAST_GAP))
 }
 
-/// [`lines_for`] with what the environment says, scaling defaults down on
-/// `<= 12 GB` GPUs so lower-VRAM cards start evicting before hitting WDDM
-/// paging limits.
+/// [`lines_for`] with what the environment says.
 fn lines() -> (u64, u64) {
     static SET: OnceLock<[Option<u64>; 2]> = OnceLock::new();
     let [target, room] = *SET.get_or_init(|| {
@@ -115,14 +113,6 @@ fn lines() -> (u64, u64) {
         // The highest lines the policy takes: past the budget the system moves
         // what is in use to the PC's memory and the frame doubles (module doc).
         return lines_for(Some(94), Some(97), true);
-    }
-    if target.is_none() && room.is_none() && gap_on() {
-        return match crate::host::dedicated_vram_mb() {
-            1..=8192 => (78, 86),
-            8193..=12288 => (80, 88),
-            12289..=16896 => (75, 85),
-            _ => lines_for(None, None, true),
-        };
     }
     lines_for(target, room, gap_on())
 }
@@ -354,8 +344,8 @@ pub(crate) static EVACUATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 ///
 /// Over the line ([`target_percent`] of the budget, `kept` counted as used):
 /// what is over less what is pending goes, of what has been unused for a
-/// second from 95 % of the budget and for 2.5 s below. Under it the rule of
-/// before (`host::vram_keep`) with only the usable room counted free: holes
+/// second from 95 % of the budget and for 2.5 s below. Under it
+/// `host::vram_keep` by the same lines, with only the usable room counted free: holes
 /// in sparse blocks are memory the system counts, not room.
 pub(crate) fn plan(budget: u64, used: u64, usable: u64, kept: u64, pending: u64, percent: u64) -> Plan {
     if budget == 0 {
@@ -367,7 +357,12 @@ pub(crate) fn plan(budget: u64, used: u64, usable: u64, kept: u64, pending: u64,
         let idle_ms = if u128::from(used) * 100 >= u128::from(budget) * 95 { 1_000 } else { 2_500 };
         return Plan { idle_ms, most: (wanted - line).saturating_sub(pending), drain: true, empties_only: false };
     }
-    let (idle_ms, most) = crate::host::vram_keep(budget, used.saturating_sub(usable).saturating_add(kept));
+    let (idle_ms, most) = crate::host::vram_keep(
+        budget,
+        used.saturating_sub(usable).saturating_add(kept),
+        percent,
+        room_percent().max(percent),
+    );
     Plan { idle_ms, most, drain: false, empties_only: false }
 }
 
@@ -1126,15 +1121,15 @@ mod tests {
     #[test]
     fn under_the_line_the_rule_of_before_with_only_usable_room_free() {
         // 10,000 MB of 15,000: under 90 %; with 3,000 usable, 7,000 by the
-        // rule of before: under 85 %, kept sixty seconds.
+        // rule of before: under 85 %, kept ten minutes.
         let p = plan(15_000 * MB, 10_000 * MB, 3_000 * MB, 0, 0, 90);
-        assert_eq!(p, Plan { idle_ms: 60_000, most: u64::MAX, drain: false, empties_only: false });
-        // Holes in sparse blocks are not usable: 13,000 is past 85 % of
-        // 15,000, under the line of 13,500.
+        assert_eq!(p, Plan { idle_ms: 600_000, most: u64::MAX, drain: false, empties_only: false });
+        // Holes in sparse blocks are not usable, but 13,000 is under the
+        // line of 13,500: everything is kept, the line is the target.
         let p = plan(15_000 * MB, 13_000 * MB, 0, 0, 0, 90);
         assert!(!p.drain);
-        assert_eq!(p.idle_ms, 5_000);
-        assert_eq!(p.most, 13_000 * MB - 15_000 * MB / 100 * 80);
+        assert_eq!(p.idle_ms, 600_000);
+        assert_eq!(p.most, u64::MAX);
     }
 
     #[test]

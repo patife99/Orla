@@ -3,6 +3,7 @@
 //! [`dump_stacks_on_schedule`], to find what a title waits on.
 
 use std::ffi::c_void;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationThread, ThreadBasicInformation, ThreadQuerySetWin32StartAddress,
@@ -66,8 +67,31 @@ struct BasicInfo {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
-/// The ids of this process's threads but the caller's.
+/// Threads no sampler may suspend: another sampler holding one of these
+/// could wait on a lock it holds while the thread that would free it is
+/// itself suspended.
+static PROTECTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn protected() -> MutexGuard<'static, Vec<u32>> {
+    PROTECTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps `id` out of [`other_threads`] until [`unprotect`].
+pub(crate) fn protect(id: u32) {
+    let mut ids = protected();
+    if !ids.contains(&id) {
+        ids.push(id);
+    }
+}
+
+/// Lets `id` be listed again.
+pub(crate) fn unprotect(id: u32) {
+    protected().retain(|&p| p != id);
+}
+
+/// The ids of this process's threads but the caller's and the protected ones.
 pub(crate) fn other_threads() -> Vec<u32> {
+    let kept = protected().clone();
     // SAFETY: plain queries and a snapshot of this process's threads.
     let (me, process, snapshot) = unsafe {
         (
@@ -86,7 +110,10 @@ pub(crate) fn other_threads() -> Vec<u32> {
     // SAFETY: `snapshot` is open; `entry` is sized.
     let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
     while more {
-        if entry.th32OwnerProcessID == process && entry.th32ThreadID != me {
+        if entry.th32OwnerProcessID == process
+            && entry.th32ThreadID != me
+            && !kept.contains(&entry.th32ThreadID)
+        {
             ids.push(entry.th32ThreadID);
         }
         // SAFETY: as above.
@@ -239,6 +266,27 @@ mod tests {
         // SAFETY: opened above.
         unsafe { CloseHandle(thread) };
         dump_stacks();
+        stop_tx.send(()).unwrap();
+        parked.join().unwrap();
+    }
+
+    /// A protected thread is not listed (so no sampler suspends it) until it
+    /// is let go.
+    #[test]
+    fn a_protected_thread_is_not_listed() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let parked = std::thread::spawn(move || {
+            // SAFETY: plain query.
+            tx.send(unsafe { GetCurrentThreadId() }).unwrap();
+            stop_rx.recv().ok();
+        });
+        let id = rx.recv().unwrap();
+        assert!(other_threads().contains(&id));
+        protect(id);
+        assert!(!other_threads().contains(&id));
+        unprotect(id);
+        assert!(other_threads().contains(&id));
         stop_tx.send(()).unwrap();
         parked.join().unwrap();
     }

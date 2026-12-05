@@ -16,7 +16,11 @@ use egui::epaint::ClippedPrimitive;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+mod frametimes;
+
 use super::{Host, HostList, transition};
+use frametimes::{FrameTimes, Lows};
+use crate::overlay::PanelMode;
 use crate::overlay::paint::Painter;
 use crate::overlay::ui::{self, Action, MenuState, Startup, Stats, Translators};
 use crate::overlay::{self as overlay, input};
@@ -165,12 +169,31 @@ impl CpuMeter {
     }
 }
 
-/// The counters read for it. They grow, or go back to 0 with the
-/// frame-rate line (right behind a look of ours).
+/// The counters read for it. They grow, bar the preparation times, which
+/// dip when a parallel pass takes the threads' summed time back off for its
+/// own, and (diagnostics engine) the record time, which the stats line takes
+/// back to 0 every 5 s: a dip counts as no growth (see [`Counters::since`]). The frame-rate
+/// line keeps its own baseline, so what it reads does not take the panel's
+/// away.
 #[derive(Clone, Copy, Default)]
 struct Counters([u64; COUNTERS]);
 
-const COUNTERS: usize = 7;
+const COUNTERS: usize = 10;
+
+/// Indexes of [`Counters`]: the card idle while the submitting thread
+/// worked, and that thread standing waiting for the card.
+const BEHIND: usize = 7;
+const STOOD: usize = 8;
+/// The bytes the title's copies moved (the frame-rate line's `copy_mb`).
+const COPIES_BYTES: usize = 9;
+
+/// Of a sample, per frame in ms: how long the card stood idle behind the
+/// submitting thread's work (at most all its idle time, `idle_ms`), and how
+/// long that thread stood waiting for the card (at most the frame,
+/// `frame_ms`); `c` from [`Counters::since`], microseconds per frame.
+fn card_waits(c: &[f64; COUNTERS], idle_ms: f64, frame_ms: f64) -> (f64, f64) {
+    ((c[BEHIND] / 1e3).clamp(0.0, idle_ms.max(0.0)), (c[STOOD] / 1e3).clamp(0.0, frame_ms.max(0.0)))
+}
 
 impl Counters {
     fn now() -> Counters {
@@ -188,6 +211,9 @@ impl Counters {
             crate::draw::dropped_now(),
             crate::draw::drawn(),
             record_ns,
+            get(&CARD_CLOCK_US[1]),
+            get(&CARD_CLOCK_US[2]),
+            get(&PREPARING[1]),
         ])
     }
 
@@ -196,7 +222,7 @@ impl Counters {
         let mut out = [0.0; COUNTERS];
         for (i, out) in out.iter_mut().enumerate() {
             let (was, is) = (before.0[i], self.0[i]);
-            *out = if is >= was { is - was } else { is } as f64 / frames;
+            *out = is.saturating_sub(was) as f64 / frames;
         }
         out
     }
@@ -245,6 +271,33 @@ const STARTUP_MOST: Duration = Duration::from_secs(90);
 /// How long the shaders and pipelines must have stopped being prepared,
 /// once they were, before the card goes ([`until_shaders`]).
 const PREPARED_FOR: Duration = Duration::from_secs(2);
+
+/// How long the start's curtain stays with nothing being prepared and no
+/// draw of the title's, from the first present: a title that showed its
+/// picture without a draw would be hidden by it. And its longest stay
+/// whatever is being prepared.
+const CURTAIN_MOST: Duration = Duration::from_secs(180);
+const CURTAIN_LONGEST: Duration = Duration::from_secs(20 * 60);
+/// How long the title must have drawn with nothing left to prepare before
+/// the curtain goes.
+const CURTAIN_READY_FOR: Duration = Duration::from_millis(1500);
+
+/// Whether the picture is covered by Orla's curtain from the first present
+/// until the title draws with its shaders and pipelines prepared
+/// (`ORLA_START_CURTAIN`, on unless `0`): the title presents plain black
+/// while it starts, and its draws are dropped while their pipelines are
+/// made, for minutes on a first start.
+fn start_curtain() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| overlay::enabled() && std::env::var_os("ORLA_START_CURTAIN").is_none_or(|v| v != "0"))
+}
+
+/// Whether the curtain goes: the title has drawn with nothing left to
+/// prepare for `ready_for`, or nothing is being prepared and it stayed
+/// [`CURTAIN_MOST`], or it stayed its longest.
+fn curtain_goes(ready_for: Option<Duration>, preparing: bool, shown_for: Duration) -> bool {
+    ready_for.is_some_and(|d| d >= CURTAIN_READY_FOR) || (!preparing && shown_for >= CURTAIN_MOST) || shown_for >= CURTAIN_LONGEST
+}
 
 /// Whether the startup card goes once shaders are prepared
 /// (`ORLA_STARTUP_CARD_UNTIL_SHADERS`, on unless `0`: else it stays
@@ -380,6 +433,19 @@ impl StartupState {
     }
 }
 
+/// Whether the lows are taken now: something shows them (the FPS panel or the
+/// menu) and the last were taken a second ago or more.
+fn lows_due(shown: bool, now: f32, taken: f32) -> bool {
+    shown && now - taken >= 1.0
+}
+
+/// Whether a frame starts the numbers over: it follows frames the panel
+/// skipped (`idle`) after a long gap. A long frame after a sample is a frame
+/// to count.
+fn restarts(idle: bool, gap: Duration) -> bool {
+    idle && gap > 2 * EVERY
+}
+
 /// The panel of a presenter.
 pub(super) struct Panel {
     log_hitches: bool,
@@ -387,6 +453,9 @@ pub(super) struct Panel {
     began: Instant,
     since: Instant,
     frames: u32,
+    /// The last frame returned early with nothing to show: the next one
+    /// starts the numbers over if the gap was long.
+    idle: bool,
     last: Instant,
     evidence_last: Option<Instant>,
     /// Draws run when the last frame was noted, to tell the game's frames by.
@@ -394,6 +463,11 @@ pub(super) struct Panel {
     worst: f64,
     before: Counters,
     history: VecDeque<(f32, f32)>,
+    /// The last minute of frame times, for the rate and the lows.
+    times: FrameTimes,
+    lows: Lows,
+    /// When the lows were taken (seconds on the panel's clock).
+    lows_at: f32,
     cpu: CpuMeter,
     last_size: (u32, u32),
     stats: Stats,
@@ -406,11 +480,19 @@ pub(super) struct Panel {
     failed: bool,
     /// The last frame's meshes, at that scale and for that size.
     primitives: Vec<ClippedPrimitive>,
-    drawn_for: (f32, (u32, u32), bool, bool, bool, bool),
+    drawn_for: (f32, (u32, u32), bool, bool, bool, bool, PanelMode),
     menu: MenuState,
     actions: Vec<Action>,
     /// The startup card's state, while it is shown (`None` once gone).
     startup: Option<StartupState>,
+    /// The start's curtain is up ([`start_curtain`]), and since when.
+    curtain: bool,
+    curtain_since: Option<Instant>,
+    /// What the curtain says is being loaded, whether the title has drawn
+    /// yet, and since when it has with nothing left to prepare.
+    curtain_info: StartupState,
+    curtain_drew: bool,
+    curtain_ready: Option<Instant>,
     /// Frame generation's rates, from the presenter (`crate::framegen`).
     generation: Option<ui::Generation>,
     /// The frame recording's mark drawn (`crate::flashrec`).
@@ -450,6 +532,7 @@ impl Panel {
             || overlay::hud_shown()
             || overlay::help_shown()
             || self.startup.is_some()
+            || self.curtain
             || rec_mark().is_some();
         if !shown {
             self.primitives.clear();
@@ -463,6 +546,7 @@ impl Panel {
             began: now,
             since: now,
             frames: 0,
+            idle: true,
             last: now,
             evidence_last: None,
             evidence_drawn: 0,
@@ -471,6 +555,9 @@ impl Panel {
             worst: 0.0,
             before: Counters::default(),
             history: VecDeque::new(),
+            times: FrameTimes::new(),
+            lows: Lows::default(),
+            lows_at: f32::NEG_INFINITY,
             cpu: CpuMeter::default(),
             last_size: (0, 0),
             stats: Stats::default(),
@@ -480,10 +567,15 @@ impl Panel {
             painter: None,
             failed: false,
             primitives: Vec::new(),
-            drawn_for: (0.0, (0, 0), false, false, false, false),
+            drawn_for: (0.0, (0, 0), false, false, false, false, PanelMode::Off),
             menu: MenuState::default(),
             actions: Vec::new(),
             startup: overlay::startup_card().then(|| StartupState::new(now)),
+            curtain: start_curtain(),
+            curtain_since: None,
+            curtain_info: StartupState::new(now),
+            curtain_drew: false,
+            curtain_ready: None,
             generation: None,
             mark: None,
         }
@@ -493,16 +585,30 @@ impl Panel {
         (at - self.began).as_secs_f32()
     }
 
+    /// Seconds since the session began ([`orla_core::session::seconds_at`]),
+    /// the clock of `started_unix_ms` and of the session's frame and sample
+    /// records; since this panel began without a session.
+    fn session_seconds(&self, at: Instant) -> f64 {
+        orla_core::session::seconds_at(at).unwrap_or_else(|| (at - self.began).as_secs_f64())
+    }
+
     /// A frame was presented; `line`: the counters go back to 0 right behind
     /// this call.
     pub(super) fn frame(&mut self, line: bool) {
+        super::presented_once();
         input::poll();
         // F9: a picture of the next presented frame, at the output's full size.
-        #[cfg(feature = "diagnostics")]
         if input::picture_key() {
             crate::capture::ask_shot();
         }
         let now = Instant::now();
+        if self.curtain {
+            // (Before the counters go back to 0, behind this call.)
+            self.curtain_since.get_or_insert(now);
+            if crate::draw::drawn() > 0 {
+                self.curtain_drew = true;
+            }
+        }
         if orla_core::session::enabled() {
             // Only frames of the game itself are kept: a loading screen or a
             // menu draws a handful of things at hundreds of frames a second,
@@ -513,7 +619,7 @@ impl Panel {
             if let Some(last) = self.evidence_last.replace(now)
                 && in_frame >= IN_GAME_DRAWS
             {
-                orla_core::session::frame((now - self.began).as_secs_f64(), (now - last).as_secs_f64() * 1000.0);
+                orla_core::session::frame(self.session_seconds(now), (now - last).as_secs_f64() * 1000.0);
             }
         }
         if self.log_hitches {
@@ -524,8 +630,8 @@ impl Panel {
         if line {
             self.line_frames = 0;
         }
-        if !orla_core::session::enabled() && !overlay::hud_shown() && !overlay::menu_open() && !overlay::startup_card() && self.startup.is_none() && rec_mark().is_none() {
-            self.frames = 0;
+        if !orla_core::session::enabled() && !overlay::hud_shown() && !overlay::menu_open() && !overlay::startup_card() && self.startup.is_none() && !self.curtain && rec_mark().is_none() {
+            (self.frames, self.idle) = (0, true);
             return;
         }
         let t = self.seconds(now);
@@ -542,12 +648,15 @@ impl Panel {
                 latest_ms: late[2] as f64 / 1e3,
             });
         }
-        if self.frames == 0 && now - self.last > 2 * EVERY {
+        let restart = restarts(self.idle, now - self.last);
+        self.idle = false;
+        if restart {
             (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
             self.cpu.sample();
         } else {
             let ms = (now - self.last).as_secs_f64() * 1e3;
             self.history.push_back((t, ms as f32));
+            self.times.push(t, ms as f32);
             while self.history.front().is_some_and(|h| t - h.0 > ui::GRAPH_SECONDS + 1.0) {
                 self.history.pop_front();
             }
@@ -596,9 +705,23 @@ impl Panel {
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let idle = (c[1] / 1e3).min(ms);
         let card_ms = (ms - idle).max(0.0);
+        let (card_behind_ms, card_stood_ms) = card_waits(&c, idle, ms);
         let t = self.seconds(now);
+        let session_s = self.session_seconds(now);
         let p90 = quantile(&self.history, t - ui::GRAPH_SECONDS, 0.9).unwrap_or(ms);
-        let p99 = quantile(&self.history, t - ui::GRAPH_SECONDS, 0.99).unwrap_or(ms);
+        let window_fps = 1e3 / ms.max(0.001);
+        let lows_shown = overlay::hud_shown() || overlay::menu_open();
+        if lows_due(lows_shown, t, self.lows_at) {
+            self.lows = self.times.lows(t);
+            self.lows_at = t;
+        } else if !lows_shown {
+            // Nothing shows them: none are kept, so what shows next is a
+            // dash until they are taken, never an old figure; the first
+            // sample after they show takes them at once.
+            self.lows = Lows::default();
+            self.lows_at = f32::NEG_INFINITY;
+        }
+        let fps = self.times.rate(t, 1.0).unwrap_or(window_fps);
 
         let [local, shared] = host.sample_video_memory();
         let all_tex = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
@@ -617,10 +740,14 @@ impl Panel {
         let load = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
 
         let s = &mut self.stats;
-        s.fps = 1e3 / ms.max(0.001);
-        s.frame_ms = ms;
+        s.fps = fps;
+        s.frame_ms = 1e3 / fps.max(0.001);
         s.p90_ms = p90;
-        s.low1_fps = 1e3 / p99.max(0.001);
+        s.low1_fps = self.lows.one.unwrap_or(0.0);
+        s.low01_fps = self.lows.tenth.unwrap_or(0.0);
+        s.copies_mb = c[COPIES_BYTES] / 1e6;
+        s.vram_target = local.map(|v| v.Budget / 100 * crate::vram::target_percent());
+        s.upscaling = crate::overlay::upscaling::now();
         s.max_ms = self.worst;
         s.card_ms = card_ms;
         s.card_busy = (card_ms / ms.max(0.001) * 100.0).clamp(0.0, 100.0);
@@ -661,8 +788,8 @@ impl Panel {
         s.now = t;
         if orla_core::session::enabled() {
             orla_core::session::sample(orla_core::session::Sample {
-                elapsed_s: (now - self.began).as_secs_f64(), real_fps: s.fps,
-                frame_ms: s.frame_ms, gpu_busy_pct: s.card_busy,
+                elapsed_s: session_s, real_fps: window_fps,
+                frame_ms: ms, gpu_busy_pct: s.card_busy,
                 vram_bytes: s.vram_local.map(|v| v.0), process_commit_bytes: s.commit,
                 system_ram_used_bytes: s.ram_used, pipelines_making: s.pipelines_making as usize,
                 shaders_cached: s.shader_cache.0, shaders_translated: s.shader_cache.1,
@@ -670,6 +797,7 @@ impl Panel {
                 generated_presented_fps: self.generation.filter(|g| g.measured).map(|g| g.presented_fps),
                 gpu: s.gpu_name.clone(), cpu: s.cpu_name.clone(), driver: host.driver(),
                 width: s.size.0, height: s.size.1,
+                card_behind_ms, card_stood_ms,
             });
         }
         let (draws, making) = (s.draws, s.pipelines_making);
@@ -681,6 +809,29 @@ impl Panel {
         }
         if let Some(startup) = self.startup.as_mut() {
             startup.update(now, draws, counts, paths, making);
+        }
+        if self.curtain {
+            self.curtain_info.update(now, draws, counts, paths, making);
+            let loading = preparing(&self.curtain_info.info);
+            let since = *self.curtain_since.get_or_insert(now);
+            if self.curtain_drew && !loading {
+                self.curtain_ready.get_or_insert(now);
+            } else {
+                self.curtain_ready = None;
+            }
+            if curtain_goes(self.curtain_ready.map(|t| now - t), loading, now - since) {
+                self.curtain = false;
+                self.primitives.clear();
+                let info = &self.curtain_info.info;
+                tracing::info!(
+                    seconds = (now - since).as_secs_f32(),
+                    drew = self.curtain_drew,
+                    shaders = info.shaders.0 + info.shaders.1,
+                    pipelines = info.pipelines_ready,
+                    making = info.making,
+                    "overlay: the start's curtain goes (the title draws with nothing left to prepare, or it stayed its longest; ORLA_START_CURTAIN=0: none)"
+                );
+            }
         }
         self.fresh = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
@@ -740,8 +891,9 @@ impl Panel {
         pixels_per_point: f32,
         menu: bool,
         picker: bool,
-        hud: bool,
+        panel: PanelMode,
         startup: Option<Startup>,
+        curtain: Option<Startup>,
     ) {
         let ctx = self.ctx.get_or_insert_with(|| {
             let ctx = egui::Context::default();
@@ -769,14 +921,21 @@ impl Panel {
         let ambient_on = crate::ambient::on();
         let mut closed = false;
         let output = ctx.run(raw, |ctx| {
+            // The curtain is the whole picture: the card and the HUD wait
+            // for it to go.
+            if let Some(loading) = &curtain {
+                ui::start_curtain(ctx, loading);
+            }
+            let curtain = curtain.is_some();
             // (Switched off in the menu: gone at once.)
-            if let Some(startup) = &startup
+            if !curtain
+                && let Some(startup) = &startup
                 && crate::live::STARTUP_CARD.get()
             {
                 ui::startup_card(ctx, startup);
             }
-            if hud {
-                ui::hud(ctx, stats);
+            if panel != PanelMode::Off && !curtain {
+                ui::hud(ctx, stats, panel);
             }
             if let Some(text) = mark {
                 ui::rec_mark(ctx, text);
@@ -845,7 +1004,7 @@ impl Panel {
     ) -> bool {
         let back = target;
         self.last_size = (width, height);
-        let (menu, picker, hud) = (overlay::menu_open(), overlay::picker::is_open(), overlay::hud_shown());
+        let (menu, picker, panel) = (overlay::menu_open(), overlay::picker::is_open(), overlay::panel_mode());
         if !self.showing() {
             return false;
         }
@@ -868,7 +1027,7 @@ impl Panel {
         }
         let pixels_per_point = overlay::pixels_per_point(height, crate::live::OVERLAY_SCALE.get());
         let help = !menu && !picker && overlay::help_shown();
-        let drawn_for = (pixels_per_point, (width, height), menu, picker, startup, help);
+        let drawn_for = (pixels_per_point, (width, height), menu, picker, startup, help, panel);
         // The startup card's bar moves: egui runs for it 15 times a second.
         let animate = self
             .startup
@@ -882,7 +1041,12 @@ impl Panel {
                 s.last_run = Some(Instant::now());
                 s.now()
             });
-            self.run(host, list, (width, height), pixels_per_point, menu, picker, hud, card);
+            let curtain = self.curtain.then(|| {
+                let mut info = self.curtain_info.info.clone();
+                info.elapsed = process_seconds();
+                info
+            });
+            self.run(host, list, (width, height), pixels_per_point, menu, picker, panel, card, curtain);
             self.drawn_for = drawn_for;
         }
         for action in std::mem::take(&mut self.actions) {
@@ -980,6 +1144,20 @@ fn busy_pct((pi, pt): (i64, i64), (ni, nt): (i64, i64)) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// The curtain goes at the title's first draw, or after its longest stay.
+    #[test]
+    fn the_curtain_goes_once_the_title_draws_with_nothing_left_to_prepare() {
+        // Not drawn yet, or still preparing: it stays.
+        assert!(!curtain_goes(None, false, Duration::from_secs(60)));
+        assert!(!curtain_goes(None, true, CURTAIN_MOST));
+        assert!(!curtain_goes(Some(Duration::from_millis(200)), false, Duration::from_secs(5)));
+        // Drawn with nothing left to prepare for a moment: it goes.
+        assert!(curtain_goes(Some(CURTAIN_READY_FOR), false, Duration::from_secs(5)));
+        // Nothing prepared and nothing drawn for its most, or its longest.
+        assert!(curtain_goes(None, false, CURTAIN_MOST));
+        assert!(curtain_goes(None, true, CURTAIN_LONGEST));
+    }
+
     use super::*;
 
     #[test]
@@ -998,12 +1176,36 @@ mod tests {
     }
 
     #[test]
-    fn counters_that_went_back_to_nothing_count_from_there() {
+    fn counters_that_went_back_count_no_growth() {
         let (mut a, mut b) = (Counters::default(), Counters::default());
         (a.0[0], b.0[0]) = (10, 30);
         (a.0[1], b.0[1]) = (50, 20);
         let c = b.since(a, 10.0);
-        assert_eq!((c[0], c[1]), (2.0, 2.0));
+        assert_eq!((c[0], c[1]), (2.0, 0.0));
+    }
+
+    #[test]
+    fn the_lows_are_taken_once_a_second_and_only_when_shown() {
+        assert!(!lows_due(false, 100.0, f32::NEG_INFINITY));
+        assert!(lows_due(true, 0.0, f32::NEG_INFINITY));
+        assert!(!lows_due(true, 10.5, 10.0));
+        assert!(lows_due(true, 11.0, 10.0));
+    }
+
+    #[test]
+    fn a_long_frame_after_a_sample_is_counted_not_a_restart() {
+        let long = 3 * EVERY;
+        assert!(!restarts(false, long), "frames were shown: the long one counts");
+        assert!(restarts(true, long), "the panel was skipped for a long while");
+        assert!(!restarts(true, EVERY), "a short gap is a frame");
+    }
+
+    #[test]
+    fn the_card_waits_come_per_frame_within_the_frame() {
+        let mut c = [0.0; COUNTERS];
+        (c[BEHIND], c[STOOD]) = (2_500.0, 12_000.0);
+        assert_eq!(card_waits(&c, 4.0, 50.0), (2.5, 12.0));
+        assert_eq!(card_waits(&c, 1.5, 10.0), (1.5, 10.0));
     }
 
     #[test]

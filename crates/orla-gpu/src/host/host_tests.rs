@@ -823,18 +823,34 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     fn textures_are_kept_while_the_card_has_room() {
         use super::vram_keep;
         let gib = 1 << 30;
-        assert_eq!(vram_keep(100 * gib, 84 * gib).0, 60_000);
+        assert_eq!(vram_keep(100 * gib, 84 * gib, 85, 93).0, 600_000);
         // Past it: the longest idle ones, enough to come down.
-        assert_eq!(vram_keep(100 * gib, 88 * gib), (5_000, 8 * gib));
-        assert_eq!(vram_keep(100 * gib, 95 * gib), (3_000, 11 * gib));
-        assert_eq!(vram_keep(100 * gib, 120 * gib), (3_000, 36 * gib));
-        assert_eq!(vram_keep(0, 7).0, 5_000);
+        assert_eq!(vram_keep(100 * gib, 88 * gib, 85, 93), (5_000, 8 * gib));
+        assert_eq!(vram_keep(100 * gib, 95 * gib, 85, 93), (3_000, 11 * gib));
+        assert_eq!(vram_keep(100 * gib, 120 * gib, 85, 93), (3_000, 36 * gib));
+        assert_eq!(vram_keep(0, 7, 85, 93).0, 5_000);
+    }
+
+    #[test]
+    fn textures_are_kept_up_to_the_active_lines() {
+        use super::vram_keep;
+        let gib = 1 << 30;
+        // Lines of ORLA_MEMORY_MAX (94 and 97): 90 % is under the target.
+        assert_eq!(vram_keep(100 * gib, 90 * gib, 94, 97), (600_000, u64::MAX));
+        assert_eq!(vram_keep(100 * gib, 93 * gib, 94, 97), (600_000, u64::MAX));
+        // Between the lines: light trim down to the target less 5.
+        assert_eq!(vram_keep(100 * gib, 95 * gib, 94, 97), (5_000, 6 * gib));
+        // Past the room line: short idle, down to the target less 1.
+        assert_eq!(vram_keep(100 * gib, 98 * gib, 94, 97), (3_000, 5 * gib));
+        // Lines of a lower target.
+        assert_eq!(vram_keep(100 * gib, 70 * gib, 75, 85).0, 600_000);
+        assert_eq!(vram_keep(100 * gib, 80 * gib, 75, 85), (5_000, 10 * gib));
     }
 
     #[test]
     fn ram_idle_ms_scales_with_pressure() {
         let ram_idle_ms = |avail| super::ram_idle_for(avail, false);
-        assert_eq!(super::ram_idle_for(Some(12 << 30), true), 20_000);
+        assert_eq!(super::ram_idle_for(Some(12 << 30), true), 300_000);
         assert_eq!(super::ram_idle_for(Some((12 << 30) - 1), true), 10_000);
         assert_eq!(super::ram_idle_for(None, true), 10_000);
         let gib = 1024 * 1024 * 1024;
@@ -867,5 +883,61 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(super::super::pillarbox((1920, 1080), (3840, 2160)), None);
         assert_eq!(super::super::pillarbox((2560, 1440), (3840, 2160)), None);
         assert_eq!(super::super::pillarbox((3440, 1440), (5120, 2160)), None);
+    }
+}
+
+#[cfg(test)]
+mod memory_pace {
+    #[test]
+    fn the_sweep_behind_flights_comes_sooner_only_when_a_release_is_due() {
+        use super::super::behind_ms;
+        assert_eq!(behind_ms(15_000, false, false, false), 15_000);
+        assert_eq!(behind_ms(15_000, false, false, true), 5_000);
+        assert_eq!(behind_ms(15_000, false, true, true), 1_500);
+        assert_eq!(behind_ms(15_000, true, false, false), 1_500);
+        assert_eq!(behind_ms(3_000, false, false, true), 3_000);
+        assert_eq!(behind_ms(1_000, false, false, true), 1_000);
+    }
+
+    #[test]
+    fn batch_buffers_stay_under_the_low_line_and_go_to_sixteen_under_the_floor() {
+        use super::super::batch_spares_kept;
+        assert_eq!(batch_spares_kept(false), 64);
+        assert_eq!(batch_spares_kept(true), 16);
+    }
+
+    #[test]
+    fn a_release_trims_the_texture_store_only_when_paced() {
+        use super::super::store_trimmed_at_release;
+        assert!(store_trimmed_at_release(true));
+        assert!(!store_trimmed_at_release(false));
+    }
+}
+
+#[cfg(test)]
+mod removal_data {
+    use super::super::{DredMode, dred_mode};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn faults_are_kept_without_the_diagnostics_feature() {
+        let faults = Some(OsStr::new("faults"));
+        assert_eq!(dred_mode(faults, false), DredMode::Faults);
+        assert_eq!(dred_mode(faults, true), DredMode::Faults);
+    }
+
+    #[test]
+    fn breadcrumbs_and_markers_stay_with_the_diagnostics_feature() {
+        for value in ["1", "true", "light"] {
+            assert_eq!(dred_mode(Some(OsStr::new(value)), false), DredMode::Off, "{value}");
+        }
+        assert_eq!(dred_mode(Some(OsStr::new("1")), true), DredMode::Full);
+        assert_eq!(dred_mode(Some(OsStr::new("light")), true), DredMode::Light);
+    }
+
+    #[test]
+    fn nothing_asked_is_off() {
+        assert_eq!(dred_mode(None, true), DredMode::Off);
+        assert_eq!(dred_mode(Some(OsStr::new("0")), true), DredMode::Off);
     }
 }

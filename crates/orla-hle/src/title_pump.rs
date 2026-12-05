@@ -793,7 +793,7 @@ extern "system" fn maker_point() {
 }
 
 /// The name the title gave the thread, if it did.
-fn thread_name(id: u32) -> String {
+pub(crate) fn thread_name(id: u32) -> String {
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::System::Threading::{GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
     // SAFETY: a handle of our own, closed again; the text Windows gives is

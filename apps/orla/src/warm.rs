@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use orla_hle::known_pipelines as known;
 mod seed;
+pub(crate) mod list;
 
 // The supervisor pins the same immutable generation for all of its workers,
 // including crash retries, even if another installation starts a warm.
@@ -209,6 +210,14 @@ fn first_use_order(dir: &Path, game: Option<&Path>) -> Vec<String> {
     })
 }
 
+/// The keys of pipelines used in sessions of this machine, then those the
+/// imported lists say were used on theirs. The runtime's own file is only read.
+fn used_text(dir: &Path) -> String {
+    let own = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let imported = std::fs::read_to_string(dir.join(known::list::IMPORTED_USED_FILE)).unwrap_or_default();
+    format!("{own}\n{imported}")
+}
+
 fn early_keys<'a>(legacy: &'a str, ordered: &'a [String]) -> HashSet<&'a str> {
     legacy.lines().chain(ordered.iter().map(String::as_str)).collect()
 }
@@ -319,7 +328,7 @@ pub fn check_status() -> Result<()> {
     let cfg = orla_core::Config::load()?;
     let seed = seed::catalogue(&dir, cfg.game_dir.as_deref(), std::env::var_os("ORLA_WARM_DISCOVER").is_some_and(|v| v == "1"))?;
     let keyed = known::try_warm_keys(&dir, seed.as_deref()).context("reading known pipeline recipes")?;
-    let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let early = used_text(&dir);
     let ordered = first_use_order(&dir, cfg.game_dir.as_deref());
     let early = early_keys(&early, &ordered);
     let from_sources = legacy_recheck(seed.as_deref(), &keyed, &early);
@@ -395,7 +404,7 @@ pub fn run(
     let groups: Vec<[u8; 32]> = keyed.iter().map(|(_, g, _)| *g).collect();
     let scene_inputs: HashSet<_> = keyed.iter().filter(|(_, _, scene)| *scene).map(|(k, _, _)| k.as_str()).collect();
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let early = used_text(&dir);
     let ordered = first_use_order(&dir, cfg.game_dir.as_deref());
     let early = early_keys(&early, &ordered);
     let from_sources = legacy_recheck(SOURCE_CATALOGUE.get().map(PathBuf::as_path), &keyed, &early);
@@ -1268,6 +1277,19 @@ fn require_worker_device() {
 mod tests {
     use super::*;
     use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn used_text_joins_runtime_and_imported_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(early_keys(&used_text(dir.path()), &[]), HashSet::from([""]));
+        std::fs::write(dir.path().join("early-pipelines.txt"), "own1\nown2").unwrap();
+        let own = used_text(dir.path());
+        assert_eq!(early_keys(&own, &[]), HashSet::from(["own1", "own2"]));
+        std::fs::write(dir.path().join(known::list::IMPORTED_USED_FILE), "imp1\nimp2").unwrap();
+        let both = used_text(dir.path());
+        assert_eq!(early_keys(&both, &[]), HashSet::from(["own1", "own2", "imp1", "imp2"]));
+        assert_eq!(std::fs::read_to_string(dir.path().join("early-pipelines.txt")).unwrap(), "own1\nown2");
+    }
 
     #[test]
     fn cooperative_stop_keeps_unstarted_pipelines_pending() {

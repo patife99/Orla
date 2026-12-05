@@ -628,6 +628,90 @@ pub fn take_title_settings_request() -> Option<Vec<(&'static str, u32)>> {
     REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Levels whose targets the title makes once, before the world (the sun's
+/// shadow cascades, the local lights' shadow atlases). Changed live, the
+/// title made a second set beside the first: in the session of 2026-12-05
+/// a forced change of the sun's shadows was followed 2.5 s later by a
+/// second render-target pool of 3,618 MB (7,251 MB in all). The menu saves
+/// them for the next start instead (`orla_loader::title_quality`, which
+/// holds the same list).
+pub const MADE_AT_NEXT_START: &[&str] = &["directionalShadowQuality", "localShadowQuality"];
+
+/// overlay.txt's key for them: `name=value,name=value`.
+const NEXT_START_KEY: &str = "title_quality";
+
+/// The levels saved for the next start, as read once or last saved.
+static NEXT_START: Mutex<Option<Vec<(&'static str, u32)>>> = Mutex::new(None);
+
+pub(crate) fn waits_for_next_start(name: &str) -> bool {
+    MADE_AT_NEXT_START.contains(&name)
+}
+
+/// The menu's changes: those the game takes now, and those for the next start.
+pub(crate) fn split_for_next_start(changes: Vec<(&'static str, u32)>) -> (Vec<(&'static str, u32)>, Vec<(&'static str, u32)>) {
+    changes.into_iter().partition(|(name, _)| !waits_for_next_start(name))
+}
+
+/// The highest level of a [`MADE_AT_NEXT_START`] knob; the loader refuses more.
+const NEXT_START_LEVEL_MAX: u32 = 3;
+
+/// The [`MADE_AT_NEXT_START`] levels named in `text` (`name=value`, `,` or `;`, case ignored, the last of a name wins).
+/// An item that is not a level up to [`NEXT_START_LEVEL_MAX`] is left out, as the loader does.
+fn levels_in(text: &str) -> Vec<(&'static str, u32)> {
+    MADE_AT_NEXT_START
+        .iter()
+        .filter_map(|&name| {
+            text.split([',', ';'])
+                .filter_map(|item| item.split_once('='))
+                .filter(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+                .filter_map(|(_, v)| v.trim().parse::<u32>().ok())
+                .filter(|&v| v <= NEXT_START_LEVEL_MAX)
+                .next_back()
+                .map(|v| (name, v))
+        })
+        .collect()
+}
+
+/// `saved` with `changes` in place of the same levels, in [`MADE_AT_NEXT_START`] order.
+fn with_levels(saved: &[(&'static str, u32)], changes: &[(&'static str, u32)]) -> Vec<(&'static str, u32)> {
+    MADE_AT_NEXT_START
+        .iter()
+        .filter_map(|&name| {
+            let find = |list: &[(&'static str, u32)]| list.iter().rev().find(|(n, _)| *n == name).map(|&(_, v)| v);
+            find(changes).or_else(|| find(saved)).map(|v| (name, v))
+        })
+        .collect()
+}
+
+fn text_of(levels: &[(&'static str, u32)]) -> String {
+    levels.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(",")
+}
+
+/// The levels saved for the next start (read from overlay.txt the first time).
+pub(crate) fn next_start_levels() -> Vec<(&'static str, u32)> {
+    let mut next = NEXT_START.lock().unwrap_or_else(|e| e.into_inner());
+    next.get_or_insert_with(|| levels_in(&crate::overlay::saved(NEXT_START_KEY).unwrap_or_default())).clone()
+}
+
+/// The value `saved` holds for `knob` if it is not the one the game runs now.
+pub(crate) fn chosen_for_next_start(knob: &TitleKnob, saved: &[(&'static str, u32)]) -> Option<u32> {
+    saved.iter().find(|(n, _)| *n == knob.name).map(|&(_, v)| v).filter(|&v| v != knob.value)
+}
+
+/// The menu's changes of [`MADE_AT_NEXT_START`] levels, saved for the next start, not asked of the game now.
+pub(crate) fn save_for_next_start(changes: &[(&'static str, u32)]) {
+    if changes.is_empty() {
+        return;
+    }
+    let mut next = NEXT_START.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = next.take().unwrap_or_else(|| levels_in(&crate::overlay::saved(NEXT_START_KEY).unwrap_or_default()));
+    let levels = with_levels(&saved, changes);
+    let text = text_of(&levels);
+    crate::overlay::save(NEXT_START_KEY, &text);
+    tracing::info!(levels = %text, "menu: shadow levels saved for the next start (title_quality in overlay.txt), not changed now");
+    *next = Some(levels);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +742,43 @@ mod tests {
         assert!(title_settings_forced());
         assert_eq!(take_title_settings_request(), Some(vec![("hairQuality", 1)]));
         assert!(!title_settings_forced());
+    }
+
+    #[test]
+    fn shadow_levels_wait_for_the_next_start() {
+        assert!(waits_for_next_start("directionalShadowQuality"));
+        assert!(waits_for_next_start("localShadowQuality"));
+        assert!(!waits_for_next_start("taa"));
+        assert!(!waits_for_next_start("textureQuality"));
+        let (now, next) = split_for_next_start(vec![("taa", 1), ("directionalShadowQuality", 1), ("waterQuality", 2), ("localShadowQuality", 3)]);
+        assert_eq!(now, vec![("taa", 1), ("waterQuality", 2)]);
+        assert_eq!(next, vec![("directionalShadowQuality", 1), ("localShadowQuality", 3)]);
+        assert!(split_for_next_start(vec![("taa", 0)]).1.is_empty());
+    }
+
+    #[test]
+    fn the_saved_levels_keep_the_other_one() {
+        assert!(levels_in("").is_empty());
+        assert_eq!(levels_in("directionalShadowQuality=1,localShadowQuality=2"), vec![("directionalShadowQuality", 1), ("localShadowQuality", 2)]);
+        assert_eq!(levels_in("localshadowquality=3;taa=0;directionalShadowQuality=x"), vec![("localShadowQuality", 3)]);
+        assert_eq!(levels_in("localShadowQuality=1,localShadowQuality=2"), vec![("localShadowQuality", 2)]);
+        // A level the loader refuses is not a saved level: the other one stays.
+        assert_eq!(levels_in("directionalShadowQuality=2,localShadowQuality=7"), vec![("directionalShadowQuality", 2)]);
+        assert_eq!(levels_in("localShadowQuality=2,localShadowQuality=7"), vec![("localShadowQuality", 2)]);
+        assert!(levels_in("directionalShadowQuality=4").is_empty());
+        assert_eq!(with_levels(&[("localShadowQuality", 2)], &[("directionalShadowQuality", 0)]), vec![("directionalShadowQuality", 0), ("localShadowQuality", 2)]);
+        assert_eq!(with_levels(&[("directionalShadowQuality", 3)], &[("directionalShadowQuality", 1)]), vec![("directionalShadowQuality", 1)]);
+        assert_eq!(text_of(&[("directionalShadowQuality", 0), ("localShadowQuality", 2)]), "directionalShadowQuality=0,localShadowQuality=2");
+    }
+
+    #[test]
+    fn a_level_chosen_for_the_next_start_shows_until_it_holds() {
+        let knob = |name, value| TitleKnob { name, value, start: value, max: 3 };
+        let saved = [("directionalShadowQuality", 1)];
+        assert_eq!(chosen_for_next_start(&knob("directionalShadowQuality", 2), &saved), Some(1));
+        assert_eq!(chosen_for_next_start(&knob("directionalShadowQuality", 1), &saved), None);
+        assert_eq!(chosen_for_next_start(&knob("directionalShadowQuality", 2), &[]), None);
+        assert_eq!(chosen_for_next_start(&knob("taa", 2), &saved), None);
     }
 
     use super::last_cheat_outcome as last_outcome;

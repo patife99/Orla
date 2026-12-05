@@ -367,7 +367,7 @@ pub(crate) fn overlay_scale_changed() {
     crate::overlay::save("overlay_scale", &format!("{:.2}", OVERLAY_SCALE.get()));
 }
 
-/// F3 HUD background/scrim opacity (`ORLA_HUD_OPACITY` or saved `hud_opacity`, default 0.85).
+/// Background opacity of the F3 FPS panel (`ORLA_HUD_OPACITY` or saved `hud_opacity`, default 0.85).
 pub(crate) static HUD_OPACITY: LiveF32 = LiveF32::new("ORLA_HUD_OPACITY", || {
     env_f32("ORLA_HUD_OPACITY")
         .or_else(|| crate::overlay::saved("hud_opacity")?.parse::<f32>().ok().filter(|v| v.is_finite()))
@@ -377,32 +377,6 @@ pub(crate) static HUD_OPACITY: LiveF32 = LiveF32::new("ORLA_HUD_OPACITY", || {
 
 pub(crate) fn hud_opacity_changed() {
     crate::overlay::save("hud_opacity", &format!("{:.2}", HUD_OPACITY.get()));
-}
-
-/// F3 HUD: show live frame-time sparkline graph (default on).
-pub(crate) static HUD_SHOW_GRAPH: LiveBool =
-    LiveBool::new("ORLA_HUD_GRAPH", || postfx_env_or_saved("ORLA_HUD_GRAPH", "hud_graph"));
-
-fn hud_graph_changed() {
-    crate::overlay::save("hud_graph", if HUD_SHOW_GRAPH.get() { "1" } else { "0" });
-}
-
-/// F3 HUD: show CPU load and system RAM usage (default on).
-pub(crate) static HUD_SHOW_CPU_RAM: LiveBool =
-    LiveBool::new("ORLA_HUD_CPU_RAM", || postfx_env_or_saved("ORLA_HUD_CPU_RAM", "hud_cpu_ram"));
-
-fn hud_cpu_ram_changed() {
-    crate::overlay::save("hud_cpu_ram", if HUD_SHOW_CPU_RAM.get() { "1" } else { "0" });
-}
-
-/// F3 HUD: show translator developer metrics (Submit ms and Late lists; default off).
-pub(crate) static HUD_SHOW_DEV: LiveBool = LiveBool::new("ORLA_HUD_DEV", || match std::env::var_os("ORLA_HUD_DEV") {
-    Some(v) => v != "0",
-    None => crate::overlay::saved("hud_dev").is_some_and(|v| v == "1"),
-});
-
-fn hud_dev_changed() {
-    crate::overlay::save("hud_dev", if HUD_SHOW_DEV.get() { "1" } else { "0" });
 }
 
 /// The menu's opt-in Developer Mode tab (`ORLA_DEV_MODE` if set; else saved
@@ -415,161 +389,6 @@ pub(crate) static DEV_MODE: LiveBool = LiveBool::new("ORLA_DEV_MODE", || match s
 
 fn dev_mode_changed() {
     crate::overlay::save("dev_mode", if DEV_MODE.get() { "1" } else { "0" });
-}
-
-/// F3 HUD layout style (saved in `overlay.txt` as `hud_style`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub(crate) enum HudStyle {
-    /// Default: frameless shadow-backed floating text with thin colored accent ticks.
-    Frameless = 0,
-    /// Single-row horizontal glass bar along the top or bottom edge.
-    Ticker = 1,
-    /// Compact frosted Vice Glass vertical card with mini utilization bars.
-    Card = 2,
-    /// Ultra-compact single-line floating FPS & VRAM pill.
-    Pill = 3,
-}
-
-impl HudStyle {
-    pub(crate) const ALL: [HudStyle; 4] = [HudStyle::Frameless, HudStyle::Ticker, HudStyle::Card, HudStyle::Pill];
-
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            HudStyle::Frameless => "frameless",
-            HudStyle::Ticker => "ticker",
-            HudStyle::Card => "card",
-            HudStyle::Pill => "pill",
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            HudStyle::Frameless => "Frameless",
-            HudStyle::Ticker => "Compact Bar",
-            HudStyle::Card => "Telemetry Card",
-            HudStyle::Pill => "Compact Badge",
-        }
-    }
-
-    fn from_key(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "frameless" => Some(HudStyle::Frameless),
-            "ticker" | "bar" => Some(HudStyle::Ticker),
-            "card" => Some(HudStyle::Card),
-            "pill" | "minimal" => Some(HudStyle::Pill),
-            _ => None,
-        }
-    }
-
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => HudStyle::Ticker,
-            2 => HudStyle::Card,
-            3 => HudStyle::Pill,
-            _ => HudStyle::Frameless,
-        }
-    }
-}
-
-/// F3 HUD anchor corner (saved in `overlay.txt` as `hud_corner`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub(crate) enum HudCorner {
-    TopLeft = 0,
-    TopRight = 1,
-    BottomLeft = 2,
-    BottomRight = 3,
-}
-
-impl HudCorner {
-    pub(crate) const ALL: [HudCorner; 4] =
-        [HudCorner::TopLeft, HudCorner::TopRight, HudCorner::BottomLeft, HudCorner::BottomRight];
-
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            HudCorner::TopLeft => "tl",
-            HudCorner::TopRight => "tr",
-            HudCorner::BottomLeft => "bl",
-            HudCorner::BottomRight => "br",
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            HudCorner::TopLeft => "Top-Left",
-            HudCorner::TopRight => "Top-Right",
-            HudCorner::BottomLeft => "Bottom-Left",
-            HudCorner::BottomRight => "Bottom-Right",
-        }
-    }
-
-    fn from_key(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "tl" | "top-left" | "topleft" => Some(HudCorner::TopLeft),
-            "tr" | "top-right" | "topright" => Some(HudCorner::TopRight),
-            "bl" | "bottom-left" | "bottomleft" => Some(HudCorner::BottomLeft),
-            "br" | "bottom-right" | "bottomright" => Some(HudCorner::BottomRight),
-            _ => None,
-        }
-    }
-
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => HudCorner::TopRight,
-            2 => HudCorner::BottomLeft,
-            3 => HudCorner::BottomRight,
-            _ => HudCorner::TopLeft,
-        }
-    }
-}
-
-const HUD_UNINIT: u8 = u8::MAX;
-static HUD_STYLE_STATE: AtomicU8 = AtomicU8::new(HUD_UNINIT);
-static HUD_CORNER_STATE: AtomicU8 = AtomicU8::new(HUD_UNINIT);
-
-pub(crate) fn hud_style() -> HudStyle {
-    let cur = HUD_STYLE_STATE.load(Relaxed);
-    if cur != HUD_UNINIT {
-        return HudStyle::from_u8(cur);
-    }
-    let init = std::env::var("ORLA_HUD_STYLE")
-        .ok()
-        .and_then(|v| HudStyle::from_key(&v))
-        .or_else(|| crate::overlay::saved("hud_style").and_then(|v| HudStyle::from_key(&v)))
-        .unwrap_or(HudStyle::Frameless);
-    let _ = HUD_STYLE_STATE.compare_exchange(HUD_UNINIT, init as u8, Relaxed, Relaxed);
-    HudStyle::from_u8(HUD_STYLE_STATE.load(Relaxed))
-}
-
-pub(crate) fn set_hud_style(style: HudStyle) {
-    if hud_style() != style {
-        HUD_STYLE_STATE.store(style as u8, Relaxed);
-        crate::overlay::save("hud_style", style.key());
-        tracing::info!("menu: hud_style = {}", style.key());
-    }
-}
-
-pub(crate) fn hud_corner() -> HudCorner {
-    let cur = HUD_CORNER_STATE.load(Relaxed);
-    if cur != HUD_UNINIT {
-        return HudCorner::from_u8(cur);
-    }
-    let init = std::env::var("ORLA_HUD_CORNER")
-        .ok()
-        .and_then(|v| HudCorner::from_key(&v))
-        .or_else(|| crate::overlay::saved("hud_corner").and_then(|v| HudCorner::from_key(&v)))
-        .unwrap_or(HudCorner::TopLeft);
-    let _ = HUD_CORNER_STATE.compare_exchange(HUD_UNINIT, init as u8, Relaxed, Relaxed);
-    HudCorner::from_u8(HUD_CORNER_STATE.load(Relaxed))
-}
-
-pub(crate) fn set_hud_corner(corner: HudCorner) {
-    if hud_corner() != corner {
-        HUD_CORNER_STATE.store(corner as u8, Relaxed);
-        crate::overlay::save("hud_corner", corner.key());
-        tracing::info!("menu: hud_corner = {}", corner.key());
-    }
 }
 
 /// The startup card (`ORLA_STARTUP_CARD` if set; else what the menu
@@ -694,7 +513,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 41] = [
+    static ENTRIES: [Entry; 38] = [
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -915,30 +734,9 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Overlay",
             label: "HUD opacity",
-            description: "Controls background opacity on boxed F3 HUD styles (Ticker, Card, Pill) and text scrim contrast on Frameless.",
+            description: "Background opacity of the F3 FPS panel.",
             kind: number(&HUD_OPACITY, 0.35, 1.0, 2, ""),
             apply: Some(hud_opacity_changed),
-        },
-        Entry {
-            group: "Overlay",
-            label: "Frame-time graph",
-            description: "Shows the live frame-time sparkline on the F3 HUD.",
-            kind: Kind::Bool(&HUD_SHOW_GRAPH),
-            apply: Some(hud_graph_changed),
-        },
-        Entry {
-            group: "Overlay",
-            label: "CPU & RAM",
-            description: "Shows overall CPU load and system memory usage on the F3 HUD.",
-            kind: Kind::Bool(&HUD_SHOW_CPU_RAM),
-            apply: Some(hud_cpu_ram_changed),
-        },
-        Entry {
-            group: "Overlay",
-            label: "Developer HUD metrics",
-            description: "Shows translator timings (Submit ms and Late command lists) on the F3 HUD. Off by default to keep gameplay uncluttered.",
-            kind: Kind::Bool(&HUD_SHOW_DEV),
-            apply: Some(hud_dev_changed),
         },
         Entry {
             group: "Overlay",

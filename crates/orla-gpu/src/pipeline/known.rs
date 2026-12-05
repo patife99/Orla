@@ -35,6 +35,7 @@ mod seeds;
 mod first_use;
 mod recipes;
 mod journal;
+pub mod list;
 use journal::walk_shader_file;
 pub use first_use::{begin_first_use, first_use_order};
 pub(super) use first_use::record as record_first_use;
@@ -666,7 +667,7 @@ fn parse(
     let (&graphics, rest) = rest.split_first()?;
     let g = match graphics {
         0 => None,
-        _ => Some(Box::new(GraphicsState::get(rest)?)),
+        _ => Some(Box::new(GraphicsState::get(rest)?.with_targets(crate::resource::target_format))),
     };
     Some((shaders, g))
 }
@@ -724,6 +725,16 @@ macro_rules! numbers {
 }
 
 impl GraphicsState {
+    /// The state with each render target format passed through `map` (the
+    /// stand-ins a host that refuses a format builds with).
+    fn with_targets(&self, map: impl Fn(u32) -> u32) -> GraphicsState {
+        let mut g = self.clone();
+        for f in &mut g.targets.RTFormats {
+            f.0 = map(f.0 as u32) as i32;
+        }
+        g
+    }
+
     /// The state as bytes.
     fn put(&self, out: &mut Vec<u8>) {
         out.push(u8::from(self.depth_bounds));
@@ -1007,6 +1018,64 @@ mod tests {
         assert_eq!(back.describe(), g.describe());
         assert!(GraphicsState::get(&bytes[..bytes.len() - 1]).is_none());
         assert!(GraphicsState::get(&bytes[..9]).is_none());
+    }
+
+    fn input_state() -> GraphicsState {
+        let mut g = GraphicsState::default();
+        g.names = vec![CString::new("POSITION").unwrap()];
+        g.inputs = vec![D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(g.names[0].as_ptr().cast()),
+            Format: DXGI_FORMAT_R32G32_FLOAT,
+            AlignedByteOffset: D3D12_APPEND_ALIGNED_ELEMENT,
+            ..Default::default()
+        }];
+        g
+    }
+
+    fn bytes_of(g: &GraphicsState) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        g.put(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn graphics_state_bytes_round_trip() {
+        let bytes = bytes_of(&input_state());
+        let back = GraphicsState::get(&bytes).expect("whole");
+        assert_eq!(bytes_of(&back), bytes);
+        // The reader ignores what follows a state: the list checks the round trip itself.
+        let mut longer = bytes.clone();
+        longer.push(9);
+        let back = GraphicsState::get(&longer).expect("trailing bytes are not seen");
+        assert_eq!(bytes_of(&back), bytes);
+    }
+
+    #[test]
+    fn warm_parse_maps_target_formats_to_host_stand_ins() {
+        let stand_in = |f: u32| match f {
+            86 | 115 => 28,
+            67 => 10,
+            f => f,
+        };
+        let mut g = input_state();
+        for (slot, format) in g.targets.RTFormats.iter_mut().zip([86, 115, 67, 28]) {
+            *slot = DXGI_FORMAT(format);
+        }
+        let mapped = g.with_targets(stand_in);
+        let formats: Vec<i32> = mapped.targets.RTFormats.iter().map(|f| f.0).collect();
+        assert_eq!(formats[..4], [28, 28, 10, 28]);
+        assert_eq!(bytes_of(&mapped.with_targets(stand_in)), bytes_of(&mapped));
+        let (a, b) = (bytes_of(&g), bytes_of(&mapped));
+        let differing = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+        assert!(differing > 0 && differing <= 3, "only the target format bytes change");
+        // parse() applies the host's own mapping to what it reads.
+        let mut entry = vec![3u8; 16];
+        entry.extend([0, 1]);
+        entry.extend(&a);
+        let (shaders, parsed) = parse(&entry, &|_, _| None).expect("a state without shaders parses");
+        assert!(shaders.is_empty());
+        let expected = bytes_of(&g.with_targets(crate::resource::target_format));
+        assert_eq!(bytes_of(&parsed.expect("graphics state")), expected);
     }
 
     #[test]

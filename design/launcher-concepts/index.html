@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="gta-direction.css"><link rel="stylesheet" href="launcher.css"><link rel="stylesheet" href="components.css">
   <script defer src="node_modules/gsap/dist/gsap.min.js"></script>
-  <script defer src="i18n.js"></script><script defer src="components.js"></script><script defer src="community-ui.js"></script><script defer src="updater-ui.js"></script><script defer src="app.js"></script><script defer src="gamepad.js"></script>
+  <script defer src="i18n.js"></script><script defer src="components.js"></script><script defer src="community-ui.js"></script><script defer src="updater-ui.js"></script><script defer src="tweaks.js"></script><script defer src="app.js"></script><script defer src="gamepad.js"></script>
 </head>
 <body>
 <div class="desktop-titlebar" hidden><img src="/apps/orla/assets/orla-mark.png" alt=""><span>Orla</span><small data-launcher-version>Orla</small></div>
@@ -272,7 +272,7 @@
  <section id="view-home" class="app-view" role="tabpanel" aria-labelledby="tab-home">
   <div class="a-main enter"><div class="a-eyebrow"><span></span><span data-i18n="heroKicker"></span></div><h1><span data-i18n="heroLine1"></span><br><span data-i18n="heroLine2"></span> <em data-i18n="heroAccent"></em></h1><p><span data-i18n="heroBody"></span><br><span data-i18n="heroBody2"></span></p><button class="a-explore" data-panel="overlay"><span data-i18n="overlayLink"></span><svg><use href="#i-arrow"/></svg></button></div>
   <aside class="a-side enter"><span data-i18n="yourPace"></span><button data-tab="space" data-i18n-aria="graphics"><svg><use href="#i-sliders"/></svg></button><button data-panel="shaders" data-i18n-aria="prepare"><svg><use href="#i-chip"/></svg></button><button data-panel="logs" data-i18n-aria="storage"><svg><use href="#i-log"/></svg></button></aside>
-  <div class="a-dock enter"><div class="a-game-thumb game-logo"><img src="/assets/gta-vi-logo.png" alt="Grand Theft Auto VI"></div><div class="a-game-title"><span data-i18n="ready"></span><h2>Grand Theft Auto VI</h2><small><span data-i18n="profile"></span> <b data-profile-name></b> <span>•</span> <span data-i18n="logsAuto"></span></small></div><button class="a-profile" data-tab="space"><svg><use href="#i-sliders"/></svg><span><span data-i18n="adjust"></span><br><b data-i18n="experience"></b></span></button><button class="a-play" data-launch disabled><span data-i18n="play"></span><svg><use href="#i-play"/></svg></button></div>
+  <div class="a-dock enter"><div class="a-game-thumb game-logo"><img src="/assets/gta-vi-logo.png" alt="Grand Theft Auto VI"></div><div class="a-game-title"><span data-i18n="ready"></span><h2>Grand Theft Auto VI</h2><small><span data-i18n="profile"></span> <b data-profile-name></b> <span>•</span> <span data-i18n="logsAuto"></span></small><small class="notice-line" data-hot-note hidden></small></div><button class="a-profile" data-tab="space"><svg><use href="#i-sliders"/></svg><span><span data-i18n="adjust"></span><br><b data-i18n="experience"></b></span></button><button class="a-play" data-launch disabled><span data-i18n="play"></span><svg><use href="#i-play"/></svg></button></div>
  </section>
  <section id="view-library" class="app-view workspace-view" role="tabpanel" aria-labelledby="tab-library" hidden></section>
  <section id="view-space" class="app-view workspace-view" role="tabpanel" aria-labelledby="tab-space" hidden></section>

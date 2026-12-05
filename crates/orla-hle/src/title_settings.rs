@@ -380,6 +380,13 @@ mod tests {
         assert_eq!(line.matches('=').count(), KNOBS.len());
     }
 
+    /// The menu and the load-time patch name the same levels: orla-gpu
+    /// cannot depend on orla-loader, so each holds the list.
+    #[test]
+    fn the_menu_and_the_loader_agree_on_the_levels_made_at_the_start() {
+        assert_eq!(orla_gpu::overlay::feed::MADE_AT_NEXT_START, orla_loader::title_quality::MADE_AT_START);
+    }
+
     /// The request goes to the title's function with the manager and a copy
     /// of the current settings holding the levels asked for, the current
     /// ones untouched; a manager of another vtable is refused. On a fake
